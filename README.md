@@ -24,7 +24,7 @@ Control **PhantomBot** from your Elgato Stream Deck. The plugin talks to your bo
 
 - **Stream Deck** app **6.9** or newer (see `com.mcawful.pbstreamdeck.sdPlugin/manifest.json` → `Software.MinimumVersion`).
 - **Node.js 20** on your PC — Stream Deck runs this plugin with the embedded Node runtime version declared in the manifest (`Nodejs.Version`).
-- **PhantomBot** reachable over HTTP/HTTPS, with a valid panel **webauth** token (often from `botlogin.txt` or your panel setup, depending on how you run PhantomBot).
+- **PhantomBot** reachable over HTTP/HTTPS, with a valid panel **webauth** token (the `webauth` value in PhantomBot's `config/botlogin.txt`).
 
 ### Get the plugin (Marketplace)
 
