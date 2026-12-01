@@ -3,6 +3,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { startPhantomBotLikeHttpServer, startPhantomBotLikeHttpsServer } from "./integration/phantomBotTestServer";
 import { sendPhantomCommand, testPhantomBotConnection } from "./phantomBot";
 
+const AUTHCHECK = "GET /authcheck";
+const FALLBACK = "GET /dbquery?table=modules&tableExists";
+
 describe("phantomBot (integration, real HTTP)", () => {
 	let server: Awaited<ReturnType<typeof startPhantomBotLikeHttpServer>>;
 
@@ -10,19 +13,56 @@ describe("phantomBot (integration, real HTTP)", () => {
 		if (server) await server.close();
 	});
 
-	it("testPhantomBotConnection succeeds against HEAD /dbquery with 405 and valid webauth", async () => {
+	it("testPhantomBotConnection succeeds against /authcheck with valid webauth", async () => {
 		server = await startPhantomBotLikeHttpServer({});
 		const result = await testPhantomBotConnection({
 			baseUrl: server.baseUrl,
 			webauth: server.expectedWebauth,
 		});
-		expect(result).toEqual({ ok: true, status: 405, body: "" });
+		expect(result).toEqual({ ok: true, status: 200, body: "PBok" });
+		expect(server.getRequests()).toEqual([AUTHCHECK]);
 	});
 
-	// A non-405 status on HEAD is treated as "possibly an older bot", so a server error there is
-	// deliberately not fatal on its own: the legacy probe decides the outcome.
-	it("falls back to the legacy probe when HEAD returns a server error", async () => {
-		server = await startPhantomBotLikeHttpServer({ headDbQueryStatus: 503 });
+	it("testPhantomBotConnection fails without a fallback when webauth does not match", async () => {
+		server = await startPhantomBotLikeHttpServer({});
+		const result = await testPhantomBotConnection({
+			baseUrl: server.baseUrl,
+			webauth: "wrong-token",
+		});
+		expect(result.ok).toBe(false);
+		expect(result.status).toBe(401);
+		expect(server.getRequests()).toEqual([AUTHCHECK]);
+	});
+
+	// The request list proves the 303 was not followed: that would add a `GET /dbquery`.
+	it("falls back on bots without /authcheck, without following their redirect", async () => {
+		server = await startPhantomBotLikeHttpServer({ hasAuthCheck: false });
+		const result = await testPhantomBotConnection({
+			baseUrl: server.baseUrl,
+			webauth: server.expectedWebauth,
+		});
+		expect(result).toEqual({
+			ok: true,
+			status: 200,
+			body: '{"table":{"table_name":"modules","exists":true}}',
+		});
+		expect(server.getRequests()).toEqual([AUTHCHECK, FALLBACK]);
+	});
+
+	it("fails on bots without /authcheck when webauth does not match", async () => {
+		server = await startPhantomBotLikeHttpServer({ hasAuthCheck: false });
+		const result = await testPhantomBotConnection({
+			baseUrl: server.baseUrl,
+			webauth: "wrong-token",
+		});
+		expect(result.ok).toBe(false);
+		expect(result.status).toBe(401);
+		expect(server.getRequests()).toEqual([AUTHCHECK, FALLBACK]);
+	});
+
+	// A server error on /authcheck is deliberately not fatal on its own: the fallback decides.
+	it("falls back when /authcheck returns a server error", async () => {
+		server = await startPhantomBotLikeHttpServer({ authCheckStatus: 503, authCheckBody: "" });
 		const result = await testPhantomBotConnection({
 			baseUrl: server.baseUrl,
 			webauth: server.expectedWebauth,
@@ -34,9 +74,10 @@ describe("phantomBot (integration, real HTTP)", () => {
 		});
 	});
 
-	it("surfaces the bot's HTTP error when HEAD and the legacy probe both fail", async () => {
+	it("surfaces the bot's HTTP error when /authcheck and the fallback both fail", async () => {
 		server = await startPhantomBotLikeHttpServer({
-			headDbQueryStatus: 503,
+			authCheckStatus: 503,
+			authCheckBody: "",
 			legacyDbQueryStatus: 503,
 			legacyDbQueryBody: "bot unavailable",
 		});
@@ -47,40 +88,16 @@ describe("phantomBot (integration, real HTTP)", () => {
 		expect(result).toEqual({ ok: false, status: 503, body: "bot unavailable" });
 	});
 
-	it("falls back for older PhantomBot behavior when HEAD does not return 405", async () => {
-		server = await startPhantomBotLikeHttpServer({ headDbQueryStatus: 404 });
-		const result = await testPhantomBotConnection({
-			baseUrl: server.baseUrl,
-			webauth: server.expectedWebauth,
-		});
-		expect(result).toEqual({
-			ok: true,
-			status: 200,
-			body: '{"table":{"table_name":"modules","exists":true}}',
-		});
-	});
-
-	it("fails when both HEAD and legacy fallback fail", async () => {
+	it("fails when the server answers 200 to both probes but is not PhantomBot", async () => {
 		server = await startPhantomBotLikeHttpServer({
-			headDbQueryStatus: 404,
-			legacyDbQueryStatus: 500,
-			legacyDbQueryBody: "legacy probe failed",
+			authCheckBody: "<html></html>",
+			legacyDbQueryBody: "<html></html>",
 		});
 		const result = await testPhantomBotConnection({
 			baseUrl: server.baseUrl,
 			webauth: server.expectedWebauth,
 		});
-		expect(result).toEqual({ ok: false, status: 500, body: "legacy probe failed" });
-	});
-
-	it("testPhantomBotConnection fails when webauth does not match", async () => {
-		server = await startPhantomBotLikeHttpServer({});
-		const result = await testPhantomBotConnection({
-			baseUrl: server.baseUrl,
-			webauth: "wrong-token",
-		});
-		expect(result.ok).toBe(false);
-		expect(result.status).toBe(401);
+		expect(result).toEqual({ ok: false, status: 200, body: "<html></html>" });
 	});
 
 	it("sendPhantomCommand sends PhantomBot headers and reads the response body", async () => {
@@ -140,7 +157,7 @@ describe("phantomBot (integration, HTTPS self-signed + allowInsecureTls)", () =>
 			webauth: server.expectedWebauth,
 			allowInsecureTls: true,
 		});
-		expect(result).toEqual({ ok: true, status: 405, body: "" });
+		expect(result).toEqual({ ok: true, status: 200, body: "PBok" });
 	});
 
 	it("sendPhantomCommand succeeds over HTTPS with allowInsecureTls", async () => {

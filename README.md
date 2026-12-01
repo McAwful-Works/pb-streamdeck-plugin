@@ -97,7 +97,7 @@ src/                                   # TypeScript source (compiled into bin/pl
   plugin.ts                            # Entry: register actions; inspector → plugin (e.g. connection test)
   actions/runCommand.ts                # Run Command action: keyDown → PhantomBot HTTP
   settings.ts                          # Global vs per-action settings types
-  lib/phantomBot.ts                    # Undici: PUT /dbquery; HEAD /dbquery connection test (405 = OK)
+  lib/phantomBot.ts                    # Undici: PUT /dbquery; GET /authcheck connection test
   lib/toBool.ts                        # Boolean coercion for persisted settings
   lib/streamDeckConnection.ts          # sendToPropertyInspector with explicit action context
 ```
@@ -170,7 +170,9 @@ To republish deliberately — say, to replace a broken asset — run the workflo
 
 On **key press**, the plugin sends an authenticated **`PUT`** to `{baseUrl}/dbquery` with headers `user`, `message`, and `webauth`. The `message` body is normalized so chat commands start with `!`.
 
-The **connection test** first sends an authenticated **`HEAD`** to `{baseUrl}/dbquery`. PhantomBot 3.7+ responds with **405 Method Not Allowed** when auth succeeds (non-GET methods are rejected after authentication), and the plugin treats that as success. For older PhantomBot versions, the plugin falls back to authenticated **`GET`** `{baseUrl}/dbquery?table=modules&tableExists` and treats **200** as success. Timeouts and errors are surfaced in the property inspector.
+The **connection test** first sends an authenticated **`GET`** to `{baseUrl}/authcheck`. PhantomBot 3.24.6.0 and newer answer **200** with the body `PBok` when the token is valid, or **401** when it is not. Redirects are not followed on this request: older bots redirect it to `/dbquery`, and following it would hide that the endpoint is missing.
+
+On any other answer, the plugin falls back to authenticated **`GET`** `{baseUrl}/dbquery?table=modules&tableExists` and requires **200** with a JSON reply naming the `modules` table, so a server that is not PhantomBot does not pass. **This fallback is deprecated:** it is kept for PhantomBot older than 3.24.6.0 and will be removed in a future release. Timeouts and errors are surfaced in the property inspector. The test does not check the bot username or whether the bot is connected to Twitch chat.
 
 HTTP is implemented with [Undici](https://github.com/nodejs/undici). Optional `rejectUnauthorized: false` is applied only when the user enables insecure HTTPS and the URL scheme is `https:`.
 

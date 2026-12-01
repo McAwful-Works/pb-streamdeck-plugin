@@ -123,45 +123,92 @@ async function probeWithTimeout(url: string, init: RequestInit): Promise<{ statu
 	}
 }
 
+/** Body PhantomBot returns from `GET /authcheck` when the credentials are valid. */
+const AUTHCHECK_OK_BODY = "PBok";
+
 /**
- * Checks that the bot URL and webauth token work using a two-step compatibility probe:
- * 1) `HEAD /dbquery` expecting **405** (PhantomBot 3.7+ behavior),
- * 2) fallback for older bots: `GET /dbquery?table=modules&tableExists` expecting **200**.
+ * Whether a body is PhantomBot's reply to `GET /dbquery?table=modules&tableExists`.
+ *
+ * Checking the shape, not just the status, keeps a site that answers 200 to everything from
+ * passing the connection test. `exists` is ignored: its value says nothing about the credentials.
+ *
+ * @deprecated Only used by {@link probeLegacyDbQuery}; remove together with it.
+ */
+function isTableExistsReply(body: string): boolean {
+	try {
+		const parsed = JSON.parse(body) as { table?: { table_name?: unknown } } | null;
+		return parsed?.table?.table_name === "modules";
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Connection probe for bots without `/authcheck` (PhantomBot older than 3.24.6.0).
+ *
+ * Before removing this, note that it also decides the result whenever step 1 of
+ * {@link testPhantomBotConnection} gets an inconclusive answer from a **current** bot: an
+ * `http://` URL that the bot redirects to HTTPS (301), or a proxy that blocks `/authcheck`.
+ * Those cases need their own handling first.
+ *
+ * @deprecated Kept for PhantomBot older than 3.24.6.0. To be removed once those versions are no
+ * longer supported; `GET /authcheck` replaces it.
+ */
+async function probeLegacyDbQuery(
+	base: string,
+	headers: Record<string, string>,
+	dispatcher: Agent | undefined,
+): Promise<{ ok: boolean; status: number; body: string }> {
+	const url = `${base}/dbquery?table=modules&tableExists`;
+	const res = await probeWithTimeout(url, withDispatcher({ method: "GET", headers }, dispatcher));
+	return { ok: res.status === 200 && isTableExistsReply(res.body), status: res.status, body: res.body };
+}
+
+/**
+ * Checks that the bot URL and webauth token work:
+ * 1) `GET /authcheck` expecting **200** with body `PBok` (PhantomBot 3.24.6.0+),
+ * 2) fallback for older bots (deprecated, see {@link probeLegacyDbQuery}):
+ *    `GET /dbquery?table=modules&tableExists` expecting **200** and the matching JSON reply.
  *
  * Each step carries its own {@link PROBE_TIMEOUT_MS} budget, so a slow bot on step 1 still
  * leaves step 2 a full timeout to answer in.
  *
- * Any step-1 status other than 405 (or a known-bad auth status) is treated as "this bot may be
- * an older build" and falls through to step 2, so a step-1 error is only reported to the user
- * when step 2 fails too.
+ * Step 1 does not follow redirects. Bots without `/authcheck` redirect it to `/dbquery` (303),
+ * which would hide the fact that the endpoint is missing, and a followed redirect would also send
+ * the `webauth` header to whatever host it points at.
+ *
+ * Any step-1 answer other than success or 401 is treated as "this bot may not have
+ * `/authcheck`" and falls through to step 2, which then decides the result.
  *
  * @param options Base URL, webauth header, and optional insecure HTTPS mode.
- * @returns `ok` is true when either compatibility probe returns its expected status.
+ * @returns `ok` is true when either probe returns its expected status and body.
  * @throws `AbortError` on timeout, or the underlying network error; callers surface these to the user.
+ * @see https://github.com/PhantomBot/PhantomBot/pull/3846
  */
 export async function testPhantomBotConnection(
 	options: TestPhantomBotConnectionOptions,
 ): Promise<{ ok: boolean; status: number; body: string }> {
 	const base = options.baseUrl.replace(/\/$/, "");
-	const headUrl = `${base}/dbquery`;
-	const legacyGetUrl = `${base}/dbquery?table=modules&tableExists`;
+	const authCheckUrl = `${base}/authcheck`;
 	const headers: Record<string, string> = { webauth: options.webauth };
 
 	const dispatcher = createInsecureTlsAgent(options.allowInsecureTls);
 
 	try {
-		const headRes = await probeWithTimeout(headUrl, withDispatcher({ method: "HEAD", headers }, dispatcher));
-		if (headRes.status === 405) {
-			return { ok: true, status: headRes.status, body: headRes.body };
+		const authRes = await probeWithTimeout(
+			authCheckUrl,
+			withDispatcher({ method: "GET", headers, redirect: "manual" }, dispatcher),
+		);
+		if (authRes.status === 200 && authRes.body.trim() === AUTHCHECK_OK_BODY) {
+			return { ok: true, status: authRes.status, body: authRes.body };
 		}
 
-		// Auth is known-bad; skip legacy fallback to avoid hiding real auth failures.
-		if (headRes.status === 401 || headRes.status === 403) {
-			return { ok: false, status: headRes.status, body: headRes.body };
+		// Auth is known-bad; skip the fallback to avoid hiding real auth failures.
+		if (authRes.status === 401) {
+			return { ok: false, status: authRes.status, body: authRes.body };
 		}
 
-		const legacyRes = await probeWithTimeout(legacyGetUrl, withDispatcher({ method: "GET", headers }, dispatcher));
-		return { ok: legacyRes.status === 200, status: legacyRes.status, body: legacyRes.body };
+		return await probeLegacyDbQuery(base, headers, dispatcher);
 	} finally {
 		closeAgent(dispatcher);
 	}

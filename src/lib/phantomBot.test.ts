@@ -90,33 +90,44 @@ describe("sendPhantomCommand", () => {
 	});
 });
 
+/** PhantomBot's reply to `GET /dbquery?table=modules&tableExists`. */
+const TABLE_EXISTS_BODY = '{"table":{"table_name":"modules","exists":true}}';
+
 describe("testPhantomBotConnection", () => {
 	beforeEach(() => {
 		mockFetch.mockReset();
-		mockFetch.mockImplementation(() => Promise.resolve(new Response("", { status: 405 })));
+		mockFetch.mockImplementation(() => Promise.resolve(new Response("PBok", { status: 200 })));
 	});
 
-	it("HEADs /dbquery with webauth header and treats 405 as success", async () => {
+	it("GETs /authcheck with webauth header, without following redirects, and treats 200 PBok as success", async () => {
 		const result = await testPhantomBotConnection({
 			baseUrl: "https://host/",
 			webauth: "abc",
 		});
 
-		expect(result).toEqual({ ok: true, status: 405, body: "" });
+		expect(result).toEqual({ ok: true, status: 200, body: "PBok" });
 		expect(mockFetch).toHaveBeenCalledTimes(1);
 		const [url, init] = mockFetch.mock.calls[0]!;
-		expect(String(url)).toBe("https://host/dbquery");
+		expect(String(url)).toBe("https://host/authcheck");
 		expect(init).toMatchObject({
-			method: "HEAD",
+			method: "GET",
 			headers: { webauth: "abc" },
+			redirect: "manual",
 		});
 		expect((init as RequestInit).signal).toBeInstanceOf(AbortSignal);
 	});
 
-	it("falls back to legacy GET /dbquery?table=modules&tableExists for older bots", async () => {
+	it.each([
+		["redirected (bot without /authcheck)", 303, ""],
+		["redirected to HTTPS", 301, ""],
+		["forbidden (proxy blocking the path)", 403, ""],
+		["not found", 404, ""],
+		["a server error", 503, ""],
+		["200 with a body that is not PBok", 200, "<html></html>"],
+	])("falls back to GET /dbquery?table=modules&tableExists when /authcheck is %s", async (_name, status, body) => {
 		mockFetch
-			.mockResolvedValueOnce(new Response("", { status: 404 }))
-			.mockResolvedValueOnce(new Response('{"table":{"exists":true}}', { status: 200 }));
+			.mockResolvedValueOnce(new Response(body, { status }))
+			.mockResolvedValueOnce(new Response(TABLE_EXISTS_BODY, { status: 200 }));
 
 		const result = await testPhantomBotConnection({
 			baseUrl: "https://host/",
@@ -124,12 +135,37 @@ describe("testPhantomBotConnection", () => {
 		});
 
 		expect(mockFetch).toHaveBeenCalledTimes(2);
-		expect(String(mockFetch.mock.calls[1]![0])).toBe("https://host/dbquery?table=modules&tableExists");
-		expect((mockFetch.mock.calls[1]![1] as RequestInit).method).toBe("GET");
-		expect(result).toEqual({ ok: true, status: 200, body: '{"table":{"exists":true}}' });
+		const [url, init] = mockFetch.mock.calls[1]!;
+		expect(String(url)).toBe("https://host/dbquery?table=modules&tableExists");
+		expect(init).toMatchObject({ method: "GET", headers: { webauth: "abc" } });
+		expect(result).toEqual({ ok: true, status: 200, body: TABLE_EXISTS_BODY });
 	});
 
-	it("does not fallback when HEAD fails auth", async () => {
+	it.each([
+		["HTML", "<html></html>"],
+		["empty", ""],
+		["JSON null", "null"],
+		["JSON without a table", "{}"],
+		["JSON for another table", '{"table":{"table_name":"other","exists":true}}'],
+	])("fails when the fallback answers 200 with a body that is not PhantomBot's (%s)", async (_name, body) => {
+		mockFetch
+			.mockResolvedValueOnce(new Response("", { status: 404 }))
+			.mockResolvedValueOnce(new Response(body, { status: 200 }));
+
+		const result = await testPhantomBotConnection({ baseUrl: "https://host", webauth: "abc" });
+
+		expect(result).toEqual({ ok: false, status: 200, body });
+	});
+
+	it("does not treat 405 as success", async () => {
+		mockFetch.mockImplementation(() => Promise.resolve(new Response("", { status: 405 })));
+
+		const result = await testPhantomBotConnection({ baseUrl: "https://host", webauth: "abc" });
+
+		expect(result).toEqual({ ok: false, status: 405, body: "" });
+	});
+
+	it("does not fall back when /authcheck rejects the token", async () => {
 		mockFetch.mockResolvedValueOnce(new Response("unauthorized", { status: 401 }));
 
 		const result = await testPhantomBotConnection({
@@ -169,11 +205,11 @@ describe("testPhantomBotConnection", () => {
 		}
 	});
 
-	it("gives the legacy fallback its own abort budget after a slow HEAD", async () => {
+	it("gives the fallback its own abort budget after a slow /authcheck", async () => {
 		vi.useFakeTimers();
 		try {
-			// HEAD answers just inside its own budget; the fallback must still get a full, fresh one
-			// rather than whatever the HEAD probe left over.
+			// /authcheck answers just inside its own budget; the fallback must still get a full, fresh one
+			// rather than whatever the first probe left over.
 			const respondAfter = (ms: number, res: () => Response) => (_url: string, init?: RequestInit) =>
 				new Promise<Response>((resolve, reject) => {
 					init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
@@ -182,19 +218,19 @@ describe("testPhantomBotConnection", () => {
 
 			mockFetch
 				.mockImplementationOnce(respondAfter(5_900, () => new Response("", { status: 404 })))
-				.mockImplementationOnce(respondAfter(5_900, () => new Response("{}", { status: 200 })));
+				.mockImplementationOnce(respondAfter(5_900, () => new Response(TABLE_EXISTS_BODY, { status: 200 })));
 
 			const p = testPhantomBotConnection({ baseUrl: "http://slow.local", webauth: "x" });
 			await vi.advanceTimersByTimeAsync(12_000);
 
-			expect(await p).toEqual({ ok: true, status: 200, body: "{}" });
+			expect(await p).toEqual({ ok: true, status: 200, body: TABLE_EXISTS_BODY });
 			expect(mockFetch).toHaveBeenCalledTimes(2);
 
 			// Each probe must carry its own controller; sharing one is what starved the fallback.
-			const headSignal = (mockFetch.mock.calls[0]![1] as RequestInit).signal;
+			const authSignal = (mockFetch.mock.calls[0]![1] as RequestInit).signal;
 			const legacySignal = (mockFetch.mock.calls[1]![1] as RequestInit).signal;
-			expect(legacySignal).not.toBe(headSignal);
-			expect(headSignal?.aborted).toBe(false);
+			expect(legacySignal).not.toBe(authSignal);
+			expect(authSignal?.aborted).toBe(false);
 			expect(legacySignal?.aborted).toBe(false);
 			await vi.runOnlyPendingTimersAsync();
 		} finally {
@@ -206,8 +242,6 @@ describe("testPhantomBotConnection", () => {
 		vi.useFakeTimers();
 		try {
 			const clearSpy = vi.spyOn(globalThis, "clearTimeout");
-			mockFetch.mockImplementation(() => Promise.resolve(new Response("", { status: 405 })));
-
 			await testPhantomBotConnection({ baseUrl: "http://x", webauth: "y" });
 
 			expect(clearSpy).toHaveBeenCalled();
@@ -233,16 +267,16 @@ describe("testPhantomBotConnection", () => {
 		try {
 			mockFetch
 				.mockResolvedValueOnce(new Response("", { status: 404 }))
-				.mockResolvedValueOnce(new Response("{}", { status: 200 }));
+				.mockResolvedValueOnce(new Response(TABLE_EXISTS_BODY, { status: 200 }));
 
 			await testPhantomBotConnection({ baseUrl: "https://x", webauth: "w", allowInsecureTls: true });
 
 			expect(mockFetch).toHaveBeenCalledTimes(2);
 			// One pooled agent for the whole check, not a fresh one per probe.
-			const headDispatcher = (mockFetch.mock.calls[0]![1] as RequestInit).dispatcher;
+			const authDispatcher = (mockFetch.mock.calls[0]![1] as RequestInit).dispatcher;
 			const legacyDispatcher = (mockFetch.mock.calls[1]![1] as RequestInit).dispatcher;
-			expect(headDispatcher).toBeDefined();
-			expect(legacyDispatcher).toBe(headDispatcher);
+			expect(authDispatcher).toBeDefined();
+			expect(legacyDispatcher).toBe(authDispatcher);
 			expect(closeSpy).toHaveBeenCalled();
 		} finally {
 			closeSpy.mockRestore();
