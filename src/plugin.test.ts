@@ -90,7 +90,7 @@ describe("plugin inspector (testConnection)", () => {
 	});
 
 	it("sends success when the probe returns ok", async () => {
-		testPhantomBotConnection.mockResolvedValue({ ok: true, status: 405, body: "" });
+		testPhantomBotConnection.mockResolvedValue({ ok: true, status: 200, body: "PBok" });
 		await getInspectorHandler()({
 			payload: {
 				event: "testConnection",
@@ -114,8 +114,12 @@ describe("plugin inspector (testConnection)", () => {
 		});
 	});
 
-	it("sends failure with HTTP status when the probe is not ok", async () => {
-		testPhantomBotConnection.mockResolvedValue({ ok: false, status: 401, body: "" });
+	it.each([
+		[401, "Token rejected (HTTP 401). Check the webauth token."],
+		[200, "Unexpected reply. Check that the URL points to PhantomBot."],
+		[503, "Failed (HTTP 503). Check URL and token."],
+	])("sends a failure message when the probe is not ok (HTTP %i)", async (status, message) => {
+		testPhantomBotConnection.mockResolvedValue({ ok: false, status, body: "" });
 		await getInspectorHandler()({
 			payload: {
 				event: "testConnection",
@@ -129,7 +133,7 @@ describe("plugin inspector (testConnection)", () => {
 			payload: {
 				event: "connectionResult",
 				ok: false,
-				message: "Failed (HTTP 401). Check URL and token.",
+				message,
 			},
 		});
 	});
@@ -177,7 +181,7 @@ describe("plugin inspector (testConnection)", () => {
 	});
 
 	it("passes allowInsecureTls from inspector settings", async () => {
-		testPhantomBotConnection.mockResolvedValue({ ok: true, status: 405, body: "" });
+		testPhantomBotConnection.mockResolvedValue({ ok: true, status: 200, body: "PBok" });
 		await getInspectorHandler()({
 			payload: {
 				event: "testConnection",

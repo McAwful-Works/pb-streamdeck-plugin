@@ -1,6 +1,6 @@
 /**
  * Minimal local HTTP(S) server that mimics PhantomBot panel routes used by {@link ../phantomBot}
- * (`PUT /dbquery`, `HEAD /dbquery`).
+ * (`PUT /dbquery`, `GET /authcheck`, `GET /dbquery?table=modules&tableExists`).
  *
  * @module
  */
@@ -16,6 +16,8 @@ export type PhantomBotLikeServer = {
 	expectedWebauth: string;
 	/** Last `PUT /dbquery` request headers (after the request body has been consumed). */
 	getLastDbQueryHeaders: () => Record<string, string | undefined> | undefined;
+	/** Every request received, as `METHOD /path`, in order. */
+	getRequests: () => string[];
 	close: () => Promise<void>;
 };
 
@@ -23,12 +25,22 @@ type ServerOptions = {
 	expectedWebauth?: string;
 	dbQueryStatus?: number;
 	dbQueryBody?: string;
-	/** Response for authenticated `HEAD /dbquery` (PhantomBot returns 405). */
-	headDbQueryStatus?: number;
-	headDbQueryBody?: string;
-	/** Legacy fallback probe: authenticated `GET /dbquery?table=modules&tableExists` (older PhantomBot). */
+	/**
+	 * Whether the bot has `/authcheck` (PhantomBot 3.24.6.0+). When false, a request to it with
+	 * credentials, valid or not, is redirected (303) to `/dbquery`, like older bots. Default true.
+	 */
+	hasAuthCheck?: boolean;
+	/** Response for authenticated `GET /authcheck`. */
+	authCheckStatus?: number;
+	authCheckBody?: string;
+	/** Deprecated fallback probe: authenticated `GET /dbquery?table=modules&tableExists` (older PhantomBot). */
 	legacyDbQueryStatus?: number;
 	legacyDbQueryBody?: string;
+};
+
+type ListenerState = {
+	lastDbQueryHeaders?: Record<string, string | undefined>;
+	requests: string[];
 };
 
 async function drainRequestBody(req: IncomingMessage): Promise<void> {
@@ -47,17 +59,19 @@ function createPhantomBotListener(
 	expectedWebauth: string,
 	dbQueryStatus: number,
 	dbQueryBody: string,
-	headDbQueryStatus: number,
-	headDbQueryBody: string,
+	hasAuthCheck: boolean,
+	authCheckStatus: number,
+	authCheckBody: string,
 	legacyDbQueryStatus: number,
 	legacyDbQueryBody: string,
-	state: { lastDbQueryHeaders?: Record<string, string | undefined> },
+	state: ListenerState,
 ): (req: IncomingMessage, res: ServerResponse) => void {
 	return (req, res) => {
 		void (async () => {
 			try {
 				const webauth = req.headers["webauth"];
 				const okAuth = webauth === expectedWebauth;
+				state.requests.push(`${req.method} ${req.url}`);
 
 				if (req.method === "PUT" && req.url === "/dbquery") {
 					await drainRequestBody(req);
@@ -74,13 +88,30 @@ function createPhantomBotListener(
 					return;
 				}
 
-				if (req.method === "HEAD" && (req.url === "/dbquery" || req.url?.startsWith("/dbquery?"))) {
+				if (req.url === "/authcheck") {
 					await drainRequestBody(req);
+					if (!hasAuthCheck) {
+						if (webauth === undefined) res.writeHead(404).end();
+						else res.writeHead(303, { Location: "/dbquery" }).end();
+						return;
+					}
 					if (!okAuth) {
 						res.writeHead(401, { "Content-Type": "text/plain" }).end("unauthorized");
 						return;
 					}
-					res.writeHead(headDbQueryStatus, { "Content-Type": "text/plain" }).end(headDbQueryBody);
+					if (req.method !== "GET" && req.method !== "HEAD") {
+						res.writeHead(405).end();
+						return;
+					}
+					res.writeHead(authCheckStatus, { "Content-Type": "text/plain" }).end(authCheckBody);
+					return;
+				}
+
+				// Like PhantomBot, `GET /dbquery` without a table is a 400. A followed `/authcheck`
+				// redirect would land here.
+				if (req.method === "GET" && req.url === "/dbquery") {
+					await drainRequestBody(req);
+					res.writeHead(okAuth ? 400 : 401).end();
 					return;
 				}
 
@@ -120,26 +151,28 @@ function listen(server: http.Server | https.Server): Promise<{ address: AddressI
 }
 
 /**
- * Listens on an ephemeral port on `127.0.0.1` and serves `PUT /dbquery`, `HEAD /dbquery`,
+ * Listens on an ephemeral port on `127.0.0.1` and serves `PUT /dbquery`, `GET /authcheck`,
  * and legacy `GET /dbquery?table=modules&tableExists` over **HTTP**.
  */
 export async function startPhantomBotLikeHttpServer(options: ServerOptions): Promise<PhantomBotLikeServer> {
 	const expectedWebauth = options.expectedWebauth ?? "integration-webauth";
 	const dbQueryStatus = options.dbQueryStatus ?? 200;
 	const dbQueryBody = options.dbQueryBody ?? "ok";
-	const headDbQueryStatus = options.headDbQueryStatus ?? 405;
-	const headDbQueryBody = options.headDbQueryBody ?? "";
+	const hasAuthCheck = options.hasAuthCheck ?? true;
+	const authCheckStatus = options.authCheckStatus ?? 200;
+	const authCheckBody = options.authCheckBody ?? "PBok";
 	const legacyDbQueryStatus = options.legacyDbQueryStatus ?? 200;
 	const legacyDbQueryBody = options.legacyDbQueryBody ?? '{"table":{"table_name":"modules","exists":true}}';
 
-	const state: { lastDbQueryHeaders?: Record<string, string | undefined> } = {};
+	const state: ListenerState = { requests: [] };
 	const server = http.createServer(
 		createPhantomBotListener(
 			expectedWebauth,
 			dbQueryStatus,
 			dbQueryBody,
-			headDbQueryStatus,
-			headDbQueryBody,
+			hasAuthCheck,
+			authCheckStatus,
+			authCheckBody,
 			legacyDbQueryStatus,
 			legacyDbQueryBody,
 			state,
@@ -153,6 +186,7 @@ export async function startPhantomBotLikeHttpServer(options: ServerOptions): Pro
 		baseUrl,
 		expectedWebauth,
 		getLastDbQueryHeaders: () => state.lastDbQueryHeaders,
+		getRequests: () => [...state.requests],
 		close: () =>
 			new Promise<void>((resolve, reject) => {
 				server.close((err) => (err ? reject(err) : resolve()));
@@ -171,12 +205,13 @@ export async function startPhantomBotLikeHttpsServer(options: ServerOptions): Pr
 	const expectedWebauth = options.expectedWebauth ?? "integration-webauth";
 	const dbQueryStatus = options.dbQueryStatus ?? 200;
 	const dbQueryBody = options.dbQueryBody ?? "ok";
-	const headDbQueryStatus = options.headDbQueryStatus ?? 405;
-	const headDbQueryBody = options.headDbQueryBody ?? "";
+	const hasAuthCheck = options.hasAuthCheck ?? true;
+	const authCheckStatus = options.authCheckStatus ?? 200;
+	const authCheckBody = options.authCheckBody ?? "PBok";
 	const legacyDbQueryStatus = options.legacyDbQueryStatus ?? 200;
 	const legacyDbQueryBody = options.legacyDbQueryBody ?? '{"table":{"table_name":"modules","exists":true}}';
 
-	const state: { lastDbQueryHeaders?: Record<string, string | undefined> } = {};
+	const state: ListenerState = { requests: [] };
 	const server = https.createServer(
 		{
 			key: fs.readFileSync(path.join(fixtureDir, "test-key.pem")),
@@ -186,8 +221,9 @@ export async function startPhantomBotLikeHttpsServer(options: ServerOptions): Pr
 			expectedWebauth,
 			dbQueryStatus,
 			dbQueryBody,
-			headDbQueryStatus,
-			headDbQueryBody,
+			hasAuthCheck,
+			authCheckStatus,
+			authCheckBody,
 			legacyDbQueryStatus,
 			legacyDbQueryBody,
 			state,
@@ -201,6 +237,7 @@ export async function startPhantomBotLikeHttpsServer(options: ServerOptions): Pr
 		baseUrl,
 		expectedWebauth,
 		getLastDbQueryHeaders: () => state.lastDbQueryHeaders,
+		getRequests: () => [...state.requests],
 		close: () =>
 			new Promise<void>((resolve, reject) => {
 				server.close((err) => (err ? reject(err) : resolve()));
