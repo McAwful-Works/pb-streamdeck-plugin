@@ -43,6 +43,18 @@ async function sendConnectionResultToInspector(context: string, payload: Connect
 	});
 }
 
+/**
+ * User-facing message for a connection test that got an answer but did not pass.
+ *
+ * @param status HTTP status of the probe that decided the result.
+ */
+function describeFailedConnection(status: number): string {
+	if (status === 401) return "Token rejected (HTTP 401). Check the webauth token.";
+	// A 200 only fails when the body is not PhantomBot's, so reporting the status would mislead.
+	if (status === 200) return "Unexpected reply. Check that the URL points to PhantomBot.";
+	return `Failed (HTTP ${status}). Check URL and token.`;
+}
+
 /** Handles inspector-driven requests such as `testConnection`. */
 streamDeck.ui.onSendToPlugin<InspectorRequest>(async (ev) => {
 	const payload = ev.payload ?? {};
@@ -85,7 +97,7 @@ streamDeck.ui.onSendToPlugin<InspectorRequest>(async (ev) => {
 			await sendConnectionResultToInspector(context, {
 				event: "connectionResult",
 				ok: false,
-				message: `Failed (HTTP ${result.status}). Check URL and token.`,
+				message: describeFailedConnection(result.status),
 			});
 		}
 	} catch (err) {
