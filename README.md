@@ -105,6 +105,7 @@ src/                                   # TypeScript source (compiled into bin/pl
   lib/connectionProblems.ts            # Wording for unusable URLs and failed requests
   lib/toBool.ts                        # Boolean coercion for persisted settings
   lib/streamDeckConnection.ts          # sendToPropertyInspector with explicit action context
+scripts/checkVersions.mjs              # Version check used by CI
 ```
 
 ### Build from source
@@ -128,15 +129,18 @@ This rebuilds on change and runs `streamdeck restart com.mcawful.pbstreamdeck` w
 
 ### Scripts
 
-| Command                | Purpose                                                                                 |
-| ---------------------- | --------------------------------------------------------------------------------------- |
-| `npm run build`        | Production Rollup bundle into `com.mcawful.pbstreamdeck.sdPlugin/bin/`                  |
-| `npm run watch`        | Watch mode + restart plugin (see note above)                                            |
-| `npm run typecheck`    | `tsc --noEmit`                                                                          |
-| `npm run format`       | `prettier --write .` (respects `.prettierignore`)                                       |
-| `npm run format:check` | `prettier --check .` — useful in CI                                                     |
-| `npm run validate`     | `streamdeck validate com.mcawful.pbstreamdeck.sdPlugin` (requires Elgato CLI on `PATH`) |
-| `npm run pack`         | `npm run build` then `streamdeck pack …` → `com.mcawful.pbstreamdeck.streamDeckPlugin`  |
+| Command                    | Purpose                                                                                   |
+| -------------------------- | ----------------------------------------------------------------------------------------- |
+| `npm run build`            | Production Rollup bundle into `com.mcawful.pbstreamdeck.sdPlugin/bin/`                    |
+| `npm run watch`            | Watch mode + restart plugin (see note above)                                              |
+| `npm run typecheck`        | `tsc --noEmit`                                                                            |
+| `npm run format`           | `prettier --write .` (respects `.prettierignore`)                                         |
+| `npm run format:check`     | `prettier --check .` — useful in CI                                                       |
+| `npm test`                 | Unit tests                                                                                |
+| `npm run test:integration` | Tests against local HTTP and HTTPS servers                                                |
+| `npm run check:versions`   | Checks that `package.json`, `package-lock.json`, and `manifest.json` agree on the version |
+| `npm run validate`         | `streamdeck validate com.mcawful.pbstreamdeck.sdPlugin`                                   |
+| `npm run pack`             | `npm run build` then `streamdeck pack …` → `com.mcawful.pbstreamdeck.streamDeckPlugin`    |
 
 Elgato CLI: [validate](https://docs.elgato.com/streamdeck/cli/commands/validate), [pack](https://docs.elgato.com/streamdeck/cli/commands/pack).
 
@@ -144,22 +148,22 @@ Elgato CLI: [validate](https://docs.elgato.com/streamdeck/cli/commands/validate)
 
 Releases are cut by CI, not by hand. Two workflows drive it:
 
-| Workflow                | Trigger                                          | Does                                                |
-| ----------------------- | ------------------------------------------------ | --------------------------------------------------- |
-| `pr-release-branch.yml` | PR targeting `release`                           | Runs unit + integration tests                       |
-| `release.yml`           | `release` → `main` PR merged, or manual dispatch | Builds, packs, tags, and publishes a GitHub Release |
+| Workflow                | Trigger                                          | Does                                                            |
+| ----------------------- | ------------------------------------------------ | --------------------------------------------------------------- |
+| `pr-release-branch.yml` | PR targeting `release` or `main`                 | Checks versions, types, formatting, tests, and packs            |
+| `release.yml`           | `release` → `main` PR merged, or manual dispatch | Repeats the checks, packs, tags, and publishes a GitHub Release |
 
 **1. Land the work.** Branch from `release` (`hotfix/…`, `feature/…`) and open a PR **into `release`**. Tests run there.
 
 **2. Bump the version** on `release`, in its own commit — all three stay in step:
 
 ```bash
-npm version 1.0.2 --no-git-tag-version
+npm version <x.y.z> --no-git-tag-version
 ```
 
-That updates **`package.json`** (semver, e.g. `1.0.2`) and **`package-lock.json`**. Edit **`manifest.json` → `Version`** by hand to the four-part form (e.g. `1.0.2.0`).
+That updates **`package.json`** (semver) and **`package-lock.json`**. Edit **`manifest.json` → `Version`** by hand to the four-part form (`<x.y.z>.0`). CI fails when the three do not match.
 
-**3. Cut the release.** Open a PR from `release` **into `main`**. Merging it runs `release.yml`, which runs `npm run pack` and publishes a GitHub Release tagged `v{version from package.json}` with the `.streamDeckPlugin` attached.
+**3. Cut the release.** Open a PR from `release` **into `main`**. Merging it runs `release.yml`, which repeats the checks, runs `npm run pack`, and publishes a GitHub Release tagged `v{version from package.json}` with the `.streamDeckPlugin` attached.
 
 **4. Reconcile.** Whenever something merges directly into `main`, merge `main` back into `release` so `release` stays a superset of `main`.
 

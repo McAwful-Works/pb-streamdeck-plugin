@@ -22,6 +22,7 @@
         "format": "prettier --write .",
         "format:check": "prettier --check .",
         "typecheck": "tsc --noEmit",
+        "check:versions": "node scripts/checkVersions.mjs",
         "test": "vitest run",
         "test:integration": "vitest run --config vitest.integration.config.ts",
         "test:watch": "vitest",

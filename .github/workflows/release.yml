@@ -56,15 +56,37 @@ jobs:
           VERSION: ${{ steps.pkg.outputs.version }}
           FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}
         run: |
-          if [ -z "$(git ls-remote --tags origin "refs/tags/v$VERSION")" ]; then
+          # Assigned on its own so that a failed lookup stops the job instead of looking like a missing tag.
+          TAG=$(git ls-remote --tags origin "refs/tags/v$VERSION")
+          if [ -z "$TAG" ]; then
             echo "publish=true" >> "$GITHUB_OUTPUT"
           elif [ "$FORCE" = "true" ]; then
             echo "::warning::Tag v$VERSION already exists; republishing because force was requested."
             echo "publish=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::Tag v$VERSION already exists, so there is nothing to release. Bump the version in package.json and manifest.json to cut a new one."
+            echo "::notice::Tag v$VERSION already exists, so there is nothing to release. Bump the version as described under Release process in README.md to cut a new one."
             echo "publish=false" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Check that the version numbers match
+        if: steps.guard.outputs.publish == 'true'
+        run: npm run check:versions
+
+      - name: Type check
+        if: steps.guard.outputs.publish == 'true'
+        run: npm run typecheck
+
+      - name: Check formatting
+        if: steps.guard.outputs.publish == 'true'
+        run: npm run format:check
+
+      - name: Run unit tests
+        if: steps.guard.outputs.publish == 'true'
+        run: npm test
+
+      - name: Run integration tests
+        if: steps.guard.outputs.publish == 'true'
+        run: npm run test:integration
 
       - name: Build and pack plugin
         if: steps.guard.outputs.publish == 'true'
