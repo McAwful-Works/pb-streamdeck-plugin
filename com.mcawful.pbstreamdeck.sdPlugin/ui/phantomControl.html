@@ -3,7 +3,7 @@
 	<head>
 		<meta charset="utf-8" />
 		<title>PhantomBot Control</title>
-		<script src="https://sdpi-components.dev/releases/v3/sdpi-components.js"></script>
+		<script src="sdpi-components.js"></script>
 		<style>
 			html,
 			body,
@@ -123,20 +123,20 @@
 				cursor: pointer;
 			}
 
-			.pb-insecure-warn {
+			.pb-insecure-warn,
+			.pb-http-warn {
 				display: none;
 				margin: 0 0 10px 0;
 				padding: 8px 10px;
 				font-size: 0.72rem;
 				line-height: 1.45;
-				color: #f2d4a8;
-				background: rgba(200, 120, 40, 0.14);
-				border: 1px solid rgba(255, 170, 90, 0.35);
 				border-radius: 6px;
 			}
 
-			.pb-insecure-warn.is-visible {
-				display: block;
+			.pb-insecure-warn {
+				color: #f2d4a8;
+				background: rgba(200, 120, 40, 0.14);
+				border: 1px solid rgba(255, 170, 90, 0.35);
 			}
 
 			.pb-insecure-warn strong {
@@ -144,23 +144,17 @@
 			}
 
 			.pb-http-warn {
-				display: none;
-				margin: 0 0 10px 0;
-				padding: 8px 10px;
-				font-size: 0.72rem;
-				line-height: 1.45;
 				color: #f5cccc;
 				background: rgba(180, 55, 55, 0.16);
 				border: 1px solid rgba(220, 100, 100, 0.38);
-				border-radius: 6px;
-			}
-
-			.pb-http-warn.is-visible {
-				display: block;
 			}
 
 			.pb-http-warn strong {
 				color: #ff9b9b;
+			}
+
+			.is-visible {
+				display: block;
 			}
 
 			.pb-actions {
@@ -299,7 +293,7 @@
 								<label
 									class="pb-label"
 									for="field-allowInsecureTls"
-									title="Skips TLS certificate verification for https:// URLs only. Insecure: use on trusted or local networks, or with self-signed dev certs."
+									title="Skips TLS certificate verification for HTTPS connections. Insecure: use on trusted or local networks, or with self-signed dev certs."
 									>Don’t verify HTTPS certificates</label
 								>
 								<input class="pb-checkbox" id="field-allowInsecureTls" type="checkbox" />
@@ -308,7 +302,7 @@
 							<p id="tls-insecure-warning" class="pb-insecure-warn" role="status" aria-live="polite">
 								<strong>Insecure.</strong> HTTPS connections will not validate the server certificate.
 								Someone on an untrusted network could impersonate your bot (MITM). Prefer a proper
-								certificate when you can. This option does nothing for plain HTTP URLs.
+								certificate when you can. Plain HTTP is not affected, unless the bot redirects to HTTPS.
 							</p>
 
 							<div class="pb-actions">
@@ -334,8 +328,8 @@
 				const testConnectionBtn = document.getElementById("btn-test-connection");
 				const connectionStatusEl = document.getElementById("connection-status");
 
-				let saveGlobalTimer = null;
-				let saveActionTimer = null;
+				let savedGlobals = {};
+				let testId = null;
 				let testWatchdogTimer = null;
 
 				function toBool(v) {
@@ -352,39 +346,19 @@
 				}
 
 				function updateTlsInsecureWarning() {
-					if (!tlsWarnEl) return;
-					if (tlsEl.checked) {
-						tlsWarnEl.classList.add("is-visible");
-					} else {
-						tlsWarnEl.classList.remove("is-visible");
-					}
-				}
-
-				function isPlainHttpUrl(value) {
-					return typeof value === "string" && value.trim().toLowerCase().startsWith("http://");
+					tlsWarnEl.classList.toggle("is-visible", tlsEl.checked);
 				}
 
 				function updateHttpUrlWarning() {
-					if (!httpWarnEl) return;
-					if (isPlainHttpUrl(baseUrlEl.value)) {
-						httpWarnEl.classList.add("is-visible");
-					} else {
-						httpWarnEl.classList.remove("is-visible");
-					}
+					const isPlainHttp = baseUrlEl.value.trim().toLowerCase().startsWith("http://");
+					httpWarnEl.classList.toggle("is-visible", isPlainHttp);
 				}
 
-				function scheduleSaveGlobal() {
-					if (saveGlobalTimer) clearTimeout(saveGlobalTimer);
-					saveGlobalTimer = setTimeout(async function () {
-						saveGlobalTimer = null;
-						const patch = readGlobalForm();
-						try {
-							const current = await client.getGlobalSettings();
-							client.setGlobalSettings(Object.assign({}, current, patch));
-						} catch (_) {
-							client.setGlobalSettings(patch);
-						}
-					}, 250);
+				// Saved on every edit: the page can close at any moment, which would drop a delayed save.
+				function saveGlobal() {
+					savedGlobals = Object.assign({}, savedGlobals, readGlobalForm());
+					client.setGlobalSettings(savedGlobals);
+					endConnectionTest("", null);
 				}
 
 				function setConnectionStatus(text, ok) {
@@ -398,37 +372,38 @@
 					}
 				}
 
+				// Forgetting the id makes a reply that is still on its way count as outdated.
+				function endConnectionTest(text, ok) {
+					clearTimeout(testWatchdogTimer);
+					testId = null;
+					setConnectionStatus(text, ok);
+					testConnectionBtn.disabled = false;
+				}
+
 				async function runConnectionTest() {
 					testConnectionBtn.disabled = true;
 					setConnectionStatus("Checking…", null);
-					scheduleSaveGlobal();
 
-					if (testWatchdogTimer) clearTimeout(testWatchdogTimer);
+					// Not a counter: a reply to a test from before this page was reopened must not match.
+					testId = Date.now();
 					testWatchdogTimer = setTimeout(function () {
-						testWatchdogTimer = null;
-						if (testConnectionBtn.disabled) {
-							setConnectionStatus("No response. Reopen this key and try again.", false);
-							testConnectionBtn.disabled = false;
-						}
+						endConnectionTest("No response. Reopen this key and try again.", false);
 					}, 15000);
 
-					const payload = {
-						event: "testConnection",
-						settings: readGlobalForm(),
-					};
-
 					try {
-						await client.send("sendToPlugin", payload);
+						await client.send("sendToPlugin", {
+							event: "testConnection",
+							id: testId,
+							settings: readGlobalForm(),
+						});
 					} catch (_) {
-						if (testWatchdogTimer) clearTimeout(testWatchdogTimer);
-						testWatchdogTimer = null;
-						setConnectionStatus("Can't send test.", false);
-						testConnectionBtn.disabled = false;
+						endConnectionTest("Can't send test.", false);
 					}
 				}
 
 				async function loadGlobalForm() {
-					const s = await client.getGlobalSettings();
+					const s = (await client.getGlobalSettings()) || {};
+					savedGlobals = s;
 					baseUrlEl.value = typeof s.baseUrl === "string" ? s.baseUrl : "";
 					webauthEl.value = typeof s.webauth === "string" ? s.webauth : "";
 					userEl.value = typeof s.phantomUser === "string" ? s.phantomUser : "";
@@ -437,12 +412,8 @@
 					updateHttpUrlWarning();
 				}
 
-				function scheduleSaveCommand() {
-					if (saveActionTimer) clearTimeout(saveActionTimer);
-					saveActionTimer = setTimeout(function () {
-						saveActionTimer = null;
-						client.setSettings({ command: commandEl.value.trim() });
-					}, 250);
+				function saveCommand() {
+					client.setSettings({ command: commandEl.value.trim() });
 				}
 
 				async function loadActionSettings() {
@@ -462,38 +433,25 @@
 
 				client.sendToPropertyInspector.subscribe(function (ev) {
 					const p = ev && ev.payload;
-					if (!p || p.event !== "connectionResult") return;
-					if (testWatchdogTimer) clearTimeout(testWatchdogTimer);
-					testWatchdogTimer = null;
-					setConnectionStatus(typeof p.message === "string" ? p.message : "", p.ok === true);
-					testConnectionBtn.disabled = false;
+					if (!p || p.event !== "connectionResult" || p.id !== testId) return;
+					endConnectionTest(typeof p.message === "string" ? p.message : "", p.ok === true);
 				});
 
 				document.addEventListener("DOMContentLoaded", async function () {
-					try {
-						const info = await client.getConnectionInfo();
-						const font = info && info.application && info.application.font;
-						if (typeof font === "string" && font.length > 0) {
-							document.documentElement.style.font = font;
-							document.body.style.font = font;
-						}
-					} catch (_) {}
-
-					await loadGlobalForm();
+					// Last, so that no edit to it can happen before the listeners below are attached.
 					await loadActionSettings();
+					await loadGlobalForm();
 
-					["input", "change"].forEach(function (ev) {
-						baseUrlEl.addEventListener(ev, function () {
-							updateHttpUrlWarning();
-							scheduleSaveGlobal();
-						});
-						webauthEl.addEventListener(ev, scheduleSaveGlobal);
-						userEl.addEventListener(ev, scheduleSaveGlobal);
-						commandEl.addEventListener(ev, scheduleSaveCommand);
+					baseUrlEl.addEventListener("input", function () {
+						updateHttpUrlWarning();
+						saveGlobal();
 					});
+					webauthEl.addEventListener("input", saveGlobal);
+					userEl.addEventListener("input", saveGlobal);
+					commandEl.addEventListener("input", saveCommand);
 					tlsEl.addEventListener("change", function () {
 						updateTlsInsecureWarning();
-						scheduleSaveGlobal();
+						saveGlobal();
 					});
 
 					testConnectionBtn.addEventListener("click", runConnectionTest);

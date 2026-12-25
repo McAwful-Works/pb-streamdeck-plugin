@@ -1,5 +1,7 @@
 node_modules/
 com.mcawful.pbstreamdeck.sdPlugin/bin/
 package-lock.json
+# Third-party file, kept exactly as published
+com.mcawful.pbstreamdeck.sdPlugin/ui/sdpi-components.js
 # Written by the Elgato CLI, which omits the trailing newline
 com.mcawful.pbstreamdeck.sdPlugin/manifest.json

@@ -141,11 +141,12 @@ describe("plugin inspector (testConnection)", () => {
 		);
 	});
 
-	it("sends success when the probe returns ok", async () => {
+	it("sends success, with the id of the test, when the probe returns ok", async () => {
 		testPhantomBotConnection.mockResolvedValue({ ok: true, status: 200, body: "PBok" });
 		await getInspectorHandler()({
 			payload: {
 				event: "testConnection",
+				id: 42,
 				settings: { baseUrl: "https://bot/", webauth: " s3cret-token ", phantomUser: "streamer" },
 			},
 			action: { id: "ctx-3" },
@@ -160,6 +161,7 @@ describe("plugin inspector (testConnection)", () => {
 			context: "ctx-3",
 			payload: {
 				event: "connectionResult",
+				id: 42,
 				ok: true,
 				message: "Connected.",
 			},

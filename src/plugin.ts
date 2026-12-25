@@ -20,6 +20,8 @@ streamDeck.actions.registerAction(new RunCommandAction());
 /** Payload shape the property inspector sends with `sendToPlugin`. */
 type InspectorRequest = {
 	event?: string;
+	/** Identifies the test, so that the inspector can ignore replies to earlier ones. */
+	id?: number;
 	settings?: PluginGlobalSettings;
 };
 
@@ -81,7 +83,7 @@ streamDeck.ui.onSendToPlugin<InspectorRequest>(async (ev) => {
 	await connection.send({
 		event: "sendToPropertyInspector",
 		context: ev.action.id,
-		payload: { event: "connectionResult", ...(await checkConnection(payload.settings ?? {})) },
+		payload: { event: "connectionResult", id: payload.id, ...(await checkConnection(payload.settings ?? {})) },
 	});
 });
 

@@ -94,6 +94,7 @@ com.mcawful.pbstreamdeck.sdPlugin/   # Shipped plugin bundle (manifest, locale, 
   en.json                              # English strings (store / UI)
   bin/plugin.js                        # Produced by `npm run build` (do not edit by hand)
   ui/phantomControl.html               # Property inspector (HTML + inline script)
+  ui/sdpi-components.js                # Third-party UI library, kept as published
   imgs/plugin/                         # Marketplace, category, and action imagery
 src/                                   # TypeScript source (compiled into bin/plugin.js)
   plugin.ts                            # Entry: register actions; inspector → plugin (e.g. connection test)
@@ -189,7 +190,7 @@ For PhantomBot server behavior, refer to upstream source (for example `HTTPAuthe
 
 ### Property inspector
 
-The UI loads [sdpi-components](https://sdpi-components.dev/) from the CDN declared in `phantomControl.html`. Global settings and per-key settings are read/written through the Stream Deck client APIs in that script.
+The UI uses [sdpi-components](https://sdpi-components.dev/) v3.0.2, shipped as `ui/sdpi-components.js` so that the page that holds the token never runs a remote script. To update it, replace that file and the version in `ui/sdpi-components.LICENSE.txt`. Global settings and per-key settings are read/written through the Stream Deck client APIs in that script.
 
 ### Node.js debugging (manifest)
 
