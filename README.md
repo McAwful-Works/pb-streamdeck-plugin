@@ -22,8 +22,7 @@ Control **PhantomBot** from your Elgato Stream Deck. The plugin talks to your bo
 
 ### What you need
 
-- **Stream Deck** app **6.9** or newer (see `com.mcawful.pbstreamdeck.sdPlugin/manifest.json` → `Software.MinimumVersion`).
-- **Node.js 20** on your PC — Stream Deck runs this plugin with the embedded Node runtime version declared in the manifest (`Nodejs.Version`).
+- **Stream Deck** app **7.1** or newer (see `com.mcawful.pbstreamdeck.sdPlugin/manifest.json` → `Software.MinimumVersion`).
 - **PhantomBot** reachable over HTTP/HTTPS, with a valid panel **webauth** token (the `webauth` value in PhantomBot's `config/botlogin.txt`).
 
 ### Get the plugin (Marketplace)
@@ -110,6 +109,8 @@ src/                                   # TypeScript source (compiled into bin/pl
 
 ### Build from source
 
+Use **Node.js 24**, the version that CI and the manifest (`Nodejs.Version`) use.
+
 ```bash
 npm install
 npm run build
@@ -123,7 +124,7 @@ During development:
 npm run watch
 ```
 
-This rebuilds on change and runs `streamdeck restart com.mcawful.pbstreamdeck` when the Rollup watch cycle ends (requires Elgato CLI on your `PATH`).
+This rebuilds on change and runs `streamdeck restart com.mcawful.pbstreamdeck` when the Rollup watch cycle ends. The Elgato CLI comes with `npm install`; to run `streamdeck` commands directly, use `npx streamdeck …` or install the CLI globally.
 
 ### Scripts
 
