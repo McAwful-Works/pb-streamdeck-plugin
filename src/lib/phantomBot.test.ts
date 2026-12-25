@@ -38,6 +38,7 @@ describe("sendPhantomCommand", () => {
 				user: "channel",
 				message: "!ping",
 				webauth: "token",
+				result: "true",
 			},
 		});
 	});
@@ -55,17 +56,62 @@ describe("sendPhantomCommand", () => {
 		expect(result).toEqual({ ok: false, status: 401, body: "not ok" });
 	});
 
-	it("passes a dispatcher when allowInsecureTls is true", async () => {
-		await sendPhantomCommand({
-			baseUrl: "https://selfsigned.local",
-			webauth: "w",
-			phantomUser: "u",
-			message: "!x",
-			allowInsecureTls: true,
-		});
+	const command = { baseUrl: "http://127.0.0.1:25000", webauth: "w", phantomUser: "u", message: "!x" };
 
-		const init = mockFetch.mock.calls[0]![1] as RequestInit;
-		expect(init.dispatcher).toBeDefined();
+	it("returns the outcome when the bot reports one, using a single request", async () => {
+		const body = '{"status":"cooldown","command":"x","retryAfter":5}';
+		mockFetch.mockResolvedValue(new Response(body, { status: 200 }));
+
+		expect(await sendPhantomCommand(command)).toEqual({
+			ok: true,
+			status: 200,
+			body,
+			result: { status: "cooldown", command: "x", retryAfter: 5 },
+		});
+		expect(mockFetch).toHaveBeenCalledTimes(1);
+	});
+
+	it("returns no outcome for bots that ignore the result header, using a single request", async () => {
+		mockFetch.mockResolvedValue(new Response("event posted", { status: 200 }));
+
+		expect(await sendPhantomCommand(command)).toEqual({ ok: true, status: 200, body: "event posted" });
+		expect(mockFetch).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not read an outcome from an HTTP error", async () => {
+		const body = '{"status":"ran"}';
+		mockFetch.mockResolvedValue(new Response(body, { status: 500 }));
+
+		expect(await sendPhantomCommand(command)).toEqual({ ok: false, status: 500, body });
+	});
+
+	it("waits past the bot's 5 second limit, then aborts after 10 seconds, even mid-body", async () => {
+		vi.useFakeTimers();
+		try {
+			mockFetch.mockResolvedValue({ text: () => new Promise(() => {}) });
+
+			void sendPhantomCommand(command);
+			const signal = (mockFetch.mock.calls[0]![1] as RequestInit).signal;
+			await vi.advanceTimersByTimeAsync(9_999);
+			expect(signal?.aborted).toBe(false);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(signal?.aborted).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("passes a dispatcher when allowInsecureTls is true, and closes it", async () => {
+		const closeSpy = vi.spyOn(Agent.prototype, "close");
+		try {
+			await sendPhantomCommand({ ...command, baseUrl: "https://selfsigned.local", allowInsecureTls: true });
+
+			const init = mockFetch.mock.calls[0]![1] as RequestInit;
+			expect(init.dispatcher).toBeDefined();
+			expect(closeSpy).toHaveBeenCalled();
+		} finally {
+			closeSpy.mockRestore();
+		}
 	});
 
 	it("does not set dispatcher when allowInsecureTls is false", async () => {
@@ -233,6 +279,24 @@ describe("testPhantomBotConnection", () => {
 			expect(authSignal?.aborted).toBe(false);
 			expect(legacySignal?.aborted).toBe(false);
 			await vi.runOnlyPendingTimersAsync();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	// Both probes together must finish before the property inspector's 15s watchdog.
+	it("aborts a hung fallback after the per-probe timeout", async () => {
+		vi.useFakeTimers();
+		try {
+			mockFetch
+				.mockResolvedValueOnce(new Response("", { status: 404 }))
+				.mockImplementationOnce(() => new Promise(() => {}));
+
+			void testPhantomBotConnection({ baseUrl: "http://slow.local", webauth: "x" });
+			await vi.advanceTimersByTimeAsync(6_000);
+
+			expect(mockFetch).toHaveBeenCalledTimes(2);
+			expect((mockFetch.mock.calls[1]![1] as RequestInit).signal?.aborted).toBe(true);
 		} finally {
 			vi.useRealTimers();
 		}

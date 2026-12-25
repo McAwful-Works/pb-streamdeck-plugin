@@ -101,18 +101,19 @@ describe("phantomBot (integration, real HTTP)", () => {
 	});
 
 	it("sendPhantomCommand sends PhantomBot headers and reads the response body", async () => {
-		server = await startPhantomBotLikeHttpServer({ dbQueryBody: "queued" });
+		server = await startPhantomBotLikeHttpServer({ dbQueryBody: "event posted" });
 		const result = await sendPhantomCommand({
 			baseUrl: server.baseUrl,
 			webauth: server.expectedWebauth,
 			phantomUser: "streamer",
 			message: "!points",
 		});
-		expect(result).toEqual({ ok: true, status: 200, body: "queued" });
+		expect(result).toEqual({ ok: true, status: 200, body: "event posted" });
 		expect(server.getLastDbQueryHeaders()).toEqual({
 			user: "streamer",
 			message: "!points",
 			webauth: server.expectedWebauth,
+			result: "true",
 		});
 	});
 

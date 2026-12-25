@@ -76,7 +76,8 @@ Under **Command**, enter the chat command **with or without** `!` (for example `
 
 ### Troubleshooting (users)
 
-- **Alert on key press** — Often missing global settings (URL, token, username), empty command, or PhantomBot returned an error. Check Stream Deck **plugin logs** if needed (Stream Deck → plugin / diagnostics depending on version).
+- **Alert on key press** — Often missing global settings (URL, token, username), empty command, or PhantomBot returned an error or refused the command (for example it does not exist, is on cooldown, or the user lacks permission). An alert also appears if PhantomBot does not reply within 10 seconds; the command may still have run, so check before pressing again. Check Stream Deck **plugin logs** if needed (Stream Deck → plugin / diagnostics depending on version).
+- **OK on key press, but nothing happens** — OK means PhantomBot accepted the command, not that it did what you wanted. PhantomBot 3.24.9.0 and older do not report whether a command ran, so the key shows OK even if the command does not exist. Newer releases, once available, show an alert instead. Check PhantomBot's log to see what happened.
 - **Test never completes** — Firewall, wrong URL, or PhantomBot not running. Confirm the URL opens from a browser on the same machine when appropriate.
 - **HTTPS works in browser but not in plugin** — Certificate trust issue; try the verify option only if you understand the risk, or use `http://` on a trusted LAN.
 
@@ -98,6 +99,7 @@ src/                                   # TypeScript source (compiled into bin/pl
   actions/runCommand.ts                # Run Command action: keyDown → PhantomBot HTTP
   settings.ts                          # Global vs per-action settings types
   lib/phantomBot.ts                    # Undici: PUT /dbquery; GET /authcheck connection test
+  lib/commandResult.ts                 # Outcome PhantomBot reports for a command
   lib/toBool.ts                        # Boolean coercion for persisted settings
   lib/streamDeckConnection.ts          # sendToPropertyInspector with explicit action context
 ```
@@ -168,7 +170,9 @@ To republish deliberately — say, to replace a broken asset — run the workflo
 
 ### How it talks to PhantomBot (technical)
 
-On **key press**, the plugin sends an authenticated **`PUT`** to `{baseUrl}/dbquery` with headers `user`, `message`, and `webauth`. The `message` body is normalized so chat commands start with `!`.
+On **key press**, the plugin sends an authenticated **`PUT`** to `{baseUrl}/dbquery` with headers `user`, `message`, `webauth`, and `result: true`. The `message` header is normalized so chat commands start with `!`. The request times out after 10 seconds.
+
+The `result` header asks PhantomBot for the outcome of the command, which it returns as JSON such as `{"status":"cooldown","command":"hello","retryAfter":5}` ([PhantomBot#3861](https://github.com/PhantomBot/PhantomBot/pull/3861), in PhantomBot releases after 3.24.9.0). The key shows OK for `ran`, `alias_dispatched`, and `pending`, and an alert for any other status, with the reason in the plugin log. `ran` means the command passed PhantomBot's checks, not that it did what was intended. Older bots ignore the header and reply `event posted`, so the key shows OK once the request is accepted.
 
 The **connection test** first sends an authenticated **`GET`** to `{baseUrl}/authcheck`. PhantomBot 3.24.6.0 and newer answer **200** with the body `PBok` when the token is valid, or **401** when it is not. Redirects are not followed on this request: older bots redirect it to `/dbquery`, and following it would hide that the endpoint is missing.
 

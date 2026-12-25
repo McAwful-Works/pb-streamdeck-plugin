@@ -24,6 +24,7 @@ export type PhantomBotLikeServer = {
 type ServerOptions = {
 	expectedWebauth?: string;
 	dbQueryStatus?: number;
+	/** Body for an authenticated `PUT /dbquery`: `event posted` on bots without command results. */
 	dbQueryBody?: string;
 	/**
 	 * Whether the bot has `/authcheck` (PhantomBot 3.24.6.0+). When false, a request to it with
@@ -79,6 +80,7 @@ function createPhantomBotListener(
 						user: pickHeader(req, "user"),
 						message: pickHeader(req, "message"),
 						webauth: pickHeader(req, "webauth"),
+						result: pickHeader(req, "result"),
 					};
 					if (!okAuth) {
 						res.writeHead(401, { "Content-Type": "text/plain" }).end("unauthorized");

@@ -8,7 +8,7 @@ import { RunCommandAction } from "./runCommand";
 const { streamDeckMock, sendPhantomCommandMock } = vi.hoisted(() => {
 	const sendPhantomCommandMock = vi.fn();
 	const streamDeckMock = {
-		logger: { warn: vi.fn(), error: vi.fn() },
+		logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 		settings: {
 			getGlobalSettings: vi.fn(),
 		},
@@ -89,7 +89,7 @@ describe("RunCommandAction", () => {
 	});
 
 	it("calls PhantomBot and shows OK on HTTP success", async () => {
-		sendPhantomCommandMock.mockResolvedValue({ ok: true, status: 200, body: "{}" });
+		sendPhantomCommandMock.mockResolvedValue({ ok: true, status: 200, body: "event posted" });
 		const showOk = vi.fn();
 		const showAlert = vi.fn();
 		await run.onKeyDown(keyEvent({ command: "follow" }, { isKey: () => true, showAlert, showOk }));
@@ -104,11 +104,50 @@ describe("RunCommandAction", () => {
 		expect(showAlert).not.toHaveBeenCalled();
 	});
 
+	it.each(["ran", "alias_dispatched", "pending"])("shows OK when the bot reports %s", async (status) => {
+		sendPhantomCommandMock.mockResolvedValue({ ok: true, status: 200, body: "", result: { status } });
+		const showOk = vi.fn();
+		const showAlert = vi.fn();
+		await run.onKeyDown(keyEvent({ command: "!hello" }, { isKey: () => true, showAlert, showOk }));
+		expect(showOk).toHaveBeenCalledOnce();
+		expect(showAlert).not.toHaveBeenCalled();
+		expect(streamDeckMock.logger.info).toHaveBeenCalledTimes(status === "pending" ? 1 : 0);
+	});
+
+	it("shows only an alert, and logs the reason, when the bot refuses the command", async () => {
+		sendPhantomCommandMock.mockResolvedValue({
+			ok: true,
+			status: 200,
+			body: "",
+			result: { status: "not_found", command: "helo" },
+		});
+		const showOk = vi.fn();
+		const showAlert = vi.fn();
+		await run.onKeyDown(keyEvent({ command: "!helo" }, { isKey: () => true, showAlert, showOk }));
+		expect(showAlert).toHaveBeenCalledOnce();
+		expect(showOk).not.toHaveBeenCalled();
+		expect(streamDeckMock.logger.warn).toHaveBeenCalledWith(
+			"PhantomBot: !helo was not run: the command does not exist (not_found).",
+		);
+	});
+
+	it("shows alert and says the command may have run when the request times out", async () => {
+		const err = new Error("aborted");
+		err.name = "AbortError";
+		sendPhantomCommandMock.mockRejectedValue(err);
+		const showAlert = vi.fn();
+		await run.onKeyDown(keyEvent({ command: "!raid" }, { isKey: () => true, showAlert, showOk: vi.fn() }));
+		expect(showAlert).toHaveBeenCalledOnce();
+		expect(streamDeckMock.logger.error).toHaveBeenCalledWith(expect.stringContaining("may still have run"));
+	});
+
 	it("shows alert on HTTP error response", async () => {
 		sendPhantomCommandMock.mockResolvedValue({ ok: false, status: 403, body: "nope" });
+		const showOk = vi.fn();
 		const showAlert = vi.fn();
-		await run.onKeyDown(keyEvent({ command: "!clip" }, { isKey: () => true, showAlert, showOk: vi.fn() }));
+		await run.onKeyDown(keyEvent({ command: "!clip" }, { isKey: () => true, showAlert, showOk }));
 		expect(showAlert).toHaveBeenCalledOnce();
+		expect(showOk).not.toHaveBeenCalled();
 		expect(streamDeckMock.logger.warn).toHaveBeenCalled();
 	});
 
@@ -117,7 +156,7 @@ describe("RunCommandAction", () => {
 		const showAlert = vi.fn();
 		await run.onKeyDown(keyEvent({ command: "!raid" }, { isKey: () => true, showAlert, showOk: vi.fn() }));
 		expect(showAlert).toHaveBeenCalledOnce();
-		expect(streamDeckMock.logger.error).toHaveBeenCalled();
+		expect(streamDeckMock.logger.error).toHaveBeenCalledWith(expect.stringContaining("network down"));
 	});
 
 	it("passes allowInsecureTls from globals", async () => {

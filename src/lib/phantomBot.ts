@@ -5,6 +5,8 @@
  */
 import { Agent, type RequestInit, fetch as undiciFetch } from "undici";
 
+import { type CommandResult, parseCommandResult } from "./commandResult";
+
 /**
  * Creates an Undici `Agent` with `rejectUnauthorized: false` when insecure HTTPS is requested.
  *
@@ -38,6 +40,44 @@ function closeAgent(dispatcher: Agent | undefined): void {
 	void dispatcher?.close().catch(() => {});
 }
 
+/**
+ * Issues a single request under its own abort budget.
+ *
+ * Each request gets a fresh {@link AbortController} so a slow one cannot consume the budget of
+ * the one after it.
+ *
+ * @param url Absolute URL to request.
+ * @param init Request init (method, headers, and optional insecure-TLS dispatcher).
+ * @param timeoutMs Time allowed for the whole response, including its body.
+ * @returns Whether the status is 2xx, the status code, and the response body text.
+ * @throws `AbortError` when the request exceeds `timeoutMs`, or the underlying network error
+ * when the request fails outright.
+ */
+async function requestWithTimeout(
+	url: string,
+	init: RequestInit,
+	timeoutMs: number,
+): Promise<{ ok: boolean; status: number; body: string }> {
+	const controller = new AbortController();
+	const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+	try {
+		const res = await undiciFetch(url, { ...init, signal: controller.signal });
+		const body = await res.text();
+		return { ok: res.ok, status: res.status, body };
+	} finally {
+		clearTimeout(timeoutId);
+	}
+}
+
+/**
+ * Client-side timeout for a command.
+ *
+ * Must stay well above the 5 seconds PhantomBot waits for an outcome before it replies `pending`,
+ * or a slow command would be reported as a failure while it may still run.
+ */
+const COMMAND_TIMEOUT_MS = 10_000;
+
 /** Options for {@link sendPhantomCommand}. */
 export type SendPhantomCommandOptions = {
 	baseUrl: string;
@@ -53,13 +93,22 @@ export type SendPhantomCommandOptions = {
  * Sends a chat command to PhantomBot via authenticated `PUT /dbquery`.
  * PhantomBot runs chat commands when the `message` header starts with `!`; callers should pass text accordingly.
  *
+ * The `result` header asks for the outcome of the command. Bots without that feature ignore it, so
+ * it is always sent, and the reply itself shows whether the bot supports it. It is sent as a header
+ * because bots older than 3.17.1.0 do not read a JSON body.
+ *
  * @param options Base URL, auth headers, command text, and optional TLS behavior.
  * @returns HTTP outcome: `ok` mirrors `fetch` response ok, plus status code and response body text.
+ * `ok` only means PhantomBot accepted the request: a refused command is also a 200. `result` holds
+ * the outcome of the command, and is missing when the bot did not report one.
+ * @throws `AbortError` when there is no reply within {@link COMMAND_TIMEOUT_MS} (the command may
+ * still have run), or the underlying network error.
+ * @see https://github.com/PhantomBot/PhantomBot/pull/3861
  * @see https://github.com/PhantomBot/PhantomBot/blob/master/source/tv/phantombot/httpserver/HTTPAuthenticatedHandler.java
  */
 export async function sendPhantomCommand(
 	options: SendPhantomCommandOptions,
-): Promise<{ ok: boolean; status: number; body: string }> {
+): Promise<{ ok: boolean; status: number; body: string; result?: CommandResult }> {
 	const base = options.baseUrl.replace(/\/$/, "");
 	const url = `${base}/dbquery`;
 
@@ -67,14 +116,18 @@ export async function sendPhantomCommand(
 		user: options.phantomUser,
 		message: options.message,
 		webauth: options.webauth,
+		result: "true",
 	};
 
 	const dispatcher = createInsecureTlsAgent(options.allowInsecureTls);
 
 	try {
-		const res = await undiciFetch(url, withDispatcher({ method: "PUT", headers }, dispatcher));
-		const body = await res.text();
-		return { ok: res.ok, status: res.status, body };
+		const res = await requestWithTimeout(
+			url,
+			withDispatcher({ method: "PUT", headers }, dispatcher),
+			COMMAND_TIMEOUT_MS,
+		);
+		return { ...res, result: res.ok ? parseCommandResult(res.body) : undefined };
 	} finally {
 		closeAgent(dispatcher);
 	}
@@ -97,31 +150,6 @@ export type TestPhantomBotConnectionOptions = {
  * which otherwise reports "No response" while the plugin is still waiting.
  */
 const PROBE_TIMEOUT_MS = 6_000;
-
-/**
- * Issues a single probe request under its own abort budget.
- *
- * Each probe gets a fresh {@link AbortController} so a slow first probe cannot consume the
- * budget of the one after it.
- *
- * @param url Absolute URL to probe.
- * @param init Request init (method, headers, and optional insecure-TLS dispatcher).
- * @returns Status code and response body text.
- * @throws `AbortError` when the request exceeds {@link PROBE_TIMEOUT_MS}, or the underlying
- * network error when the request fails outright.
- */
-async function probeWithTimeout(url: string, init: RequestInit): Promise<{ status: number; body: string }> {
-	const controller = new AbortController();
-	const timeoutId = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
-
-	try {
-		const res = await undiciFetch(url, { ...init, signal: controller.signal });
-		const body = await res.text();
-		return { status: res.status, body };
-	} finally {
-		clearTimeout(timeoutId);
-	}
-}
 
 /** Body PhantomBot returns from `GET /authcheck` when the credentials are valid. */
 const AUTHCHECK_OK_BODY = "PBok";
@@ -160,7 +188,7 @@ async function probeLegacyDbQuery(
 	dispatcher: Agent | undefined,
 ): Promise<{ ok: boolean; status: number; body: string }> {
 	const url = `${base}/dbquery?table=modules&tableExists`;
-	const res = await probeWithTimeout(url, withDispatcher({ method: "GET", headers }, dispatcher));
+	const res = await requestWithTimeout(url, withDispatcher({ method: "GET", headers }, dispatcher), PROBE_TIMEOUT_MS);
 	return { ok: res.status === 200 && isTableExistsReply(res.body), status: res.status, body: res.body };
 }
 
@@ -195,9 +223,10 @@ export async function testPhantomBotConnection(
 	const dispatcher = createInsecureTlsAgent(options.allowInsecureTls);
 
 	try {
-		const authRes = await probeWithTimeout(
+		const authRes = await requestWithTimeout(
 			authCheckUrl,
 			withDispatcher({ method: "GET", headers, redirect: "manual" }, dispatcher),
+			PROBE_TIMEOUT_MS,
 		);
 		if (authRes.status === 200 && authRes.body.trim() === AUTHCHECK_OK_BODY) {
 			return { ok: true, status: authRes.status, body: authRes.body };

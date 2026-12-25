@@ -6,6 +6,7 @@
 import streamDeck, { action, KeyDownEvent, SingletonAction } from "@elgato/streamdeck";
 
 import { asPhantomBotCommandMessage } from "../lib/chatCommandMessage";
+import { describeRefusedCommand, isCommandAccepted } from "../lib/commandResult";
 import { sendPhantomCommand } from "../lib/phantomBot";
 import { toBool } from "../lib/toBool";
 import type { PluginGlobalSettings, RunCommandActionSettings } from "../settings";
@@ -15,6 +16,9 @@ import type { PluginGlobalSettings, RunCommandActionSettings } from "../settings
 export class RunCommandAction extends SingletonAction<RunCommandActionSettings> {
 	/**
 	 * Reads global and per-key settings, validates them, then `PUT`s to PhantomBot `/dbquery`.
+	 *
+	 * Shows OK when PhantomBot reports that the command ran, was dispatched, or is still pending, and
+	 * an alert when it was refused. Bots that do not report outcomes show OK once they accept the request.
 	 *
 	 * @param ev Stream Deck key-down event with this key's `command` setting.
 	 */
@@ -60,14 +64,29 @@ export class RunCommandAction extends SingletonAction<RunCommandActionSettings> 
 				allowInsecureTls,
 			});
 
-			if (result.ok) {
-				await ev.action.showOk();
-			} else {
+			if (!result.ok) {
 				streamDeck.logger.warn(`PhantomBot HTTP ${result.status}: ${result.body}`);
 				await ev.action.showAlert();
+				return;
 			}
+
+			if (result.result && !isCommandAccepted(result.result)) {
+				streamDeck.logger.warn(`PhantomBot: ${describeRefusedCommand(result.result)}.`);
+				await ev.action.showAlert();
+				return;
+			}
+
+			if (result.result?.status === "pending") {
+				streamDeck.logger.info("PhantomBot: the command was sent, but its outcome is not known yet.");
+			}
+			await ev.action.showOk();
 		} catch (err) {
-			streamDeck.logger.error(`PhantomBot request failed: ${err}`);
+			const timedOut = err instanceof Error && err.name === "AbortError";
+			streamDeck.logger.error(
+				timedOut
+					? "PhantomBot did not reply in time. If the command reached it, it may still have run."
+					: `PhantomBot request failed: ${err}`,
+			);
 			await ev.action.showAlert();
 		}
 	}
