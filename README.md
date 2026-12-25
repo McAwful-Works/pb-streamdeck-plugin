@@ -63,11 +63,11 @@ You usually configure the bot **once** for the whole plugin. Change it only if y
 2. Select the key and open the **property inspector** (right-hand panel in Stream Deck).
 3. Expand **Bot connection configuration**.
 4. Set:
-    - **Bot URL** — Base URL of PhantomBot's HTTP endpoint (with `http://` or `https://`). A trailing slash is optional.
+    - **Bot URL** — Address of PhantomBot's web server, starting with `http://` or `https://`. PhantomBot uses HTTPS on port 25000 by default, so for a bot on the same computer this is usually `https://127.0.0.1:25000`.
     - **Bot webauth token** — Sent as the `webauth` header (panel token).
     - **Bot Twitch username** — Sent as the `user` header (who PhantomBot treats as sending the command for permission checks).
 5. Click **Test**. You should see a success message if URL and token are correct.
-6. If you use **HTTPS** and it fails only because of certificate trust (self-signed, local CA, etc.), you may enable **Don't verify HTTPS certificates** after reading the warning. Prefer fixing the certificate when you can.
+6. If the test says **HTTPS certificate not trusted**, the bot is probably using PhantomBot's default self-signed certificate. You may enable **Don't verify HTTPS certificates** after reading the warning. Prefer fixing the certificate when you can.
 7. If you use **`http://`**, read the in-app warning: traffic is not encrypted; that is often acceptable on a **trusted local network** only.
 
 ### Command field
@@ -76,10 +76,11 @@ Under **Command**, enter the chat command **with or without** `!` (for example `
 
 ### Troubleshooting (users)
 
-- **Alert on key press** — Often missing global settings (URL, token, username), empty command, or PhantomBot returned an error or refused the command (for example it does not exist, is on cooldown, or the user lacks permission). An alert also appears if PhantomBot does not reply within 10 seconds; the command may still have run, so check before pressing again. Check Stream Deck **plugin logs** if needed (Stream Deck → plugin / diagnostics depending on version).
+- **Alert on key press** — Often missing global settings (URL, token, username), a bot URL without `http://` or `https://`, an empty command, a URL that does not lead to PhantomBot, or PhantomBot returned an error or refused the command (for example it does not exist, is on cooldown, or the user lacks permission). An alert also appears if PhantomBot does not reply within 10 seconds; the command may still have run, so check before pressing again. If the bot's address redirects somewhere else, enter the final address instead: the plugin only follows a redirect from `http://` to `https://` on the same host, so that your token is not sent to another one. Check Stream Deck **plugin logs** if needed (Stream Deck → plugin / diagnostics depending on version).
 - **OK on key press, but nothing happens** — OK means PhantomBot accepted the command, not that it did what you wanted. PhantomBot 3.24.9.0 and older do not report whether a command ran, so the key shows OK even if the command does not exist. Newer releases, once available, show an alert instead. Check PhantomBot's log to see what happened.
-- **Test never completes** — Firewall, wrong URL, or PhantomBot not running. Confirm the URL opens from a browser on the same machine when appropriate.
-- **HTTPS works in browser but not in plugin** — Certificate trust issue; try the verify option only if you understand the risk, or use `http://` on a trusted LAN.
+- **Commands with emoji or other special characters show an alert** — These need PhantomBot 3.17.1.0 or newer.
+- **Test fails or times out** — Firewall, wrong URL, or PhantomBot not running. Confirm the URL opens from a browser on the same machine when appropriate.
+- **HTTPS certificate not trusted** — The plugin does not accept the bot's certificate, even if your browser does; try the verify option only if you understand the risk. Switching to `http://` helps only if PhantomBot runs with `usehttps=false`, because it otherwise redirects back to HTTPS.
 
 ---
 
@@ -100,6 +101,8 @@ src/                                   # TypeScript source (compiled into bin/pl
   settings.ts                          # Global vs per-action settings types
   lib/phantomBot.ts                    # Undici: PUT /dbquery; GET /authcheck connection test
   lib/commandResult.ts                 # Outcome PhantomBot reports for a command
+  lib/chatCommandMessage.ts            # Adds the leading `!` to a command
+  lib/connectionProblems.ts            # Wording for unusable URLs and failed requests
   lib/toBool.ts                        # Boolean coercion for persisted settings
   lib/streamDeckConnection.ts          # sendToPropertyInspector with explicit action context
 ```
@@ -170,15 +173,17 @@ To republish deliberately — say, to replace a broken asset — run the workflo
 
 ### How it talks to PhantomBot (technical)
 
-On **key press**, the plugin sends an authenticated **`PUT`** to `{baseUrl}/dbquery` with headers `user`, `message`, `webauth`, and `result: true`. The `message` header is normalized so chat commands start with `!`. The request times out after 10 seconds.
+On **key press**, the plugin sends an authenticated **`PUT`** to `{baseUrl}/dbquery` with headers `user`, `message`, `webauth`, and `result: true`. The `message` header is normalized so chat commands start with `!`. Headers cannot hold characters outside Latin-1, such as emoji, so those commands send `user` and `message` in a JSON body instead (PhantomBot 3.17.1.0 and newer). The request times out after 10 seconds.
 
-The `result` header asks PhantomBot for the outcome of the command, which it returns as JSON such as `{"status":"cooldown","command":"hello","retryAfter":5}` ([PhantomBot#3861](https://github.com/PhantomBot/PhantomBot/pull/3861), in PhantomBot releases after 3.24.9.0). The key shows OK for `ran`, `alias_dispatched`, and `pending`, and an alert for any other status, with the reason in the plugin log. `ran` means the command passed PhantomBot's checks, not that it did what was intended. Older bots ignore the header and reply `event posted`, so the key shows OK once the request is accepted.
+The `result` header asks PhantomBot for the outcome of the command, which it returns as JSON such as `{"status":"cooldown","command":"hello","retryAfter":5}` ([PhantomBot#3861](https://github.com/PhantomBot/PhantomBot/pull/3861), in PhantomBot releases after 3.24.9.0). The key shows OK for `ran`, `alias_dispatched`, and `pending`, and an alert for any other status, with the reason in the plugin log. `ran` means the command passed PhantomBot's checks, not that it did what was intended. Older bots ignore the header and reply `event posted`, so the key shows OK once the request is accepted. Any other reply is not from PhantomBot, so the key shows an alert.
 
-The **connection test** first sends an authenticated **`GET`** to `{baseUrl}/authcheck`. PhantomBot 3.24.6.0 and newer answer **200** with the body `PBok` when the token is valid, or **401** when it is not. Redirects are not followed on this request: older bots redirect it to `/dbquery`, and following it would hide that the endpoint is missing.
+The **connection test** first sends an authenticated **`GET`** to `{baseUrl}/authcheck`. PhantomBot 3.24.6.0 and newer answer **200** with the body `PBok` when the token is valid, or **401** when it is not.
 
-On any other answer, the plugin falls back to authenticated **`GET`** `{baseUrl}/dbquery?table=modules&tableExists` and requires **200** with a JSON reply naming the `modules` table, so a server that is not PhantomBot does not pass. **This fallback is deprecated:** it is kept for PhantomBot older than 3.24.6.0 and will be removed in a future release. Timeouts and errors are surfaced in the property inspector. The test does not check the bot username or whether the bot is connected to Twitch chat.
+On any other answer, the plugin falls back to authenticated **`GET`** `{baseUrl}/dbquery?table=modules&tableExists` and requires **200** with a JSON reply naming the `modules` table, so a server that is not PhantomBot does not pass. **This fallback is deprecated:** it is kept for PhantomBot older than 3.24.6.0 and will be removed in a future release. Timeouts and errors are surfaced in the property inspector. The test asks for the bot username when it is empty, but does not check that it is right, or whether the bot is connected to Twitch chat.
 
-HTTP is implemented with [Undici](https://github.com/nodejs/undici). Optional `rejectUnauthorized: false` is applied only when the user enables insecure HTTPS and the URL scheme is `https:`.
+**Redirects** are followed only from `http://` to `https://` on the same hostname, which is how PhantomBot answers `http://` requests when it uses HTTPS. The first request, token included, still travels unencrypted, so prefer an `https://` URL. Any other redirect counts as a failure, because following it could send the webauth token to another host.
+
+HTTP is implemented with [Undici](https://github.com/nodejs/undici). Optional `rejectUnauthorized: false` is applied only when the user enables **Don't verify HTTPS certificates**.
 
 For PhantomBot server behavior, refer to upstream source (for example `HTTPAuthenticatedHandler` and related HTTP handlers in the PhantomBot repo).
 

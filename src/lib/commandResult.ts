@@ -14,6 +14,9 @@ export type CommandResult = {
 	retryAfter?: number;
 };
 
+/** Reply to a command from bots that do not report outcomes. */
+export const EVENT_POSTED_BODY = "event posted";
+
 /**
  * Statuses that count as success on the key.
  *
@@ -41,7 +44,7 @@ const REASONS: ReadonlyMap<string, string> = new Map([
  *
  * @param body Response body of a successful `PUT /dbquery`.
  * @returns The outcome, or `undefined` when the bot did not report one. Bots without command
- * results ignore the `result` header and reply with the plain text `event posted`.
+ * results ignore the `result` header and reply with {@link EVENT_POSTED_BODY}.
  */
 export function parseCommandResult(body: string): CommandResult | undefined {
 	try {

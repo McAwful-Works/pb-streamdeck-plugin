@@ -78,6 +78,69 @@ describe("sendPhantomCommand", () => {
 		expect(mockFetch).toHaveBeenCalledTimes(1);
 	});
 
+	it("sends characters that fit in a header as a header", async () => {
+		await sendPhantomCommand({ ...command, message: "!say café" });
+
+		const init = mockFetch.mock.calls[0]![1] as RequestInit;
+		expect(init.headers).toMatchObject({ user: "u", message: "!say café" });
+		expect(init.body).toBeUndefined();
+	});
+
+	it.each(["!say 😀", "!say 5 €", "!say “hi”"])(
+		"sends %s in a JSON body, because headers cannot hold it",
+		async (message) => {
+			await sendPhantomCommand({ ...command, message });
+
+			const init = mockFetch.mock.calls[0]![1] as RequestInit;
+			expect(init.headers).toEqual({ webauth: "w", result: "true" });
+			expect(JSON.parse(init.body as string)).toEqual({ user: "u", message });
+		},
+	);
+
+	it("uses a JSON body for a username that headers cannot hold", async () => {
+		await sendPhantomCommand({ ...command, phantomUser: "名前" });
+
+		const init = mockFetch.mock.calls[0]![1] as RequestInit;
+		expect(JSON.parse(init.body as string)).toEqual({ user: "名前", message: "!x" });
+	});
+
+	const redirect = (status: number, location: string) => new Response("", { status, headers: { location } });
+
+	it.each([301, 302, 307, 308])("follows a redirect to HTTPS on the same hostname (HTTP %i)", async (status) => {
+		mockFetch
+			.mockResolvedValueOnce(redirect(status, "https://127.0.0.1:25000/dbquery"))
+			.mockResolvedValueOnce(new Response("event posted", { status: 200 }));
+
+		expect(await sendPhantomCommand(command)).toEqual({ ok: true, status: 200, body: "event posted" });
+		expect(mockFetch).toHaveBeenCalledTimes(2);
+		const [url, init] = mockFetch.mock.calls[1]!;
+		expect(url).toBe("https://127.0.0.1:25000/dbquery");
+		expect(init).toMatchObject({ method: "PUT", redirect: "manual", headers: { webauth: "w", message: "!x" } });
+	});
+
+	it.each([
+		["another host over HTTPS", "http://127.0.0.1:25000", 301, "https://evil.example/dbquery"],
+		["another host over HTTP", "http://127.0.0.1:25000", 302, "http://evil.example/dbquery"],
+		["the same host without HTTPS", "http://127.0.0.1:25000", 307, "http://127.0.0.1:8080/dbquery"],
+		["another host from HTTPS", "https://bot.example", 308, "https://evil.example/dbquery"],
+		["a page to GET", "http://127.0.0.1:25000", 303, "https://127.0.0.1:25000/login"],
+		["an invalid address", "http://127.0.0.1:25000", 301, "https://"],
+	])("does not follow a redirect to %s", async (_name, baseUrl, status, location) => {
+		mockFetch.mockResolvedValueOnce(redirect(status, location));
+
+		expect(await sendPhantomCommand({ ...command, baseUrl })).toMatchObject({ ok: false, status });
+		expect(mockFetch).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not follow a second redirect after the upgrade to HTTPS", async () => {
+		mockFetch
+			.mockResolvedValueOnce(redirect(301, "https://127.0.0.1:25000/dbquery"))
+			.mockResolvedValueOnce(redirect(301, "https://evil.example/dbquery"));
+
+		expect(await sendPhantomCommand(command)).toMatchObject({ ok: false, status: 301 });
+		expect(mockFetch).toHaveBeenCalledTimes(2);
+	});
+
 	it("does not read an outcome from an HTTP error", async () => {
 		const body = '{"status":"ran"}';
 		mockFetch.mockResolvedValue(new Response(body, { status: 500 }));
@@ -145,7 +208,7 @@ describe("testPhantomBotConnection", () => {
 		mockFetch.mockImplementation(() => Promise.resolve(new Response("PBok", { status: 200 })));
 	});
 
-	it("GETs /authcheck with webauth header, without following redirects, and treats 200 PBok as success", async () => {
+	it("GETs /authcheck with webauth header, handling redirects itself, and treats 200 PBok as success", async () => {
 		const result = await testPhantomBotConnection({
 			baseUrl: "https://host/",
 			webauth: "abc",
@@ -165,7 +228,7 @@ describe("testPhantomBotConnection", () => {
 
 	it.each([
 		["redirected (bot without /authcheck)", 303, ""],
-		["redirected to HTTPS", 301, ""],
+		["redirected without a target", 301, ""],
 		["forbidden (proxy blocking the path)", 403, ""],
 		["not found", 404, ""],
 		["a server error", 503, ""],

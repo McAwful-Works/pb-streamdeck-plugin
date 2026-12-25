@@ -6,7 +6,8 @@
 import streamDeck, { action, KeyDownEvent, SingletonAction } from "@elgato/streamdeck";
 
 import { asPhantomBotCommandMessage } from "../lib/chatCommandMessage";
-import { describeRefusedCommand, isCommandAccepted } from "../lib/commandResult";
+import { describeRefusedCommand, EVENT_POSTED_BODY, isCommandAccepted } from "../lib/commandResult";
+import { describeInvalidBaseUrl, describeRequestError } from "../lib/connectionProblems";
 import { sendPhantomCommand } from "../lib/phantomBot";
 import { toBool } from "../lib/toBool";
 import type { PluginGlobalSettings, RunCommandActionSettings } from "../settings";
@@ -37,6 +38,13 @@ export class RunCommandAction extends SingletonAction<RunCommandActionSettings> 
 			return;
 		}
 
+		const urlProblem = describeInvalidBaseUrl(baseUrl);
+		if (urlProblem) {
+			streamDeck.logger.warn(`PhantomBot: ${urlProblem}`);
+			await ev.action.showAlert();
+			return;
+		}
+
 		if (!command) {
 			streamDeck.logger.warn("PhantomBot: no command on this key.");
 			await ev.action.showAlert();
@@ -49,7 +57,7 @@ export class RunCommandAction extends SingletonAction<RunCommandActionSettings> 
 		if (baseUrl.toLowerCase().startsWith("http://")) {
 			streamDeck.logger.warn("PhantomBot: HTTP URL in use (unencrypted transport). Prefer HTTPS when possible.");
 		}
-		if (allowInsecureTls && baseUrl.toLowerCase().startsWith("https:")) {
+		if (allowInsecureTls) {
 			streamDeck.logger.warn(
 				"PhantomBot: HTTPS without certificate verification (option enabled). Untrusted networks can impersonate your bot (MITM).",
 			);
@@ -76,6 +84,12 @@ export class RunCommandAction extends SingletonAction<RunCommandActionSettings> 
 				return;
 			}
 
+			if (!result.result && result.body.trim() !== EVENT_POSTED_BODY) {
+				streamDeck.logger.warn("PhantomBot: unexpected reply. Check that the URL points to PhantomBot.");
+				await ev.action.showAlert();
+				return;
+			}
+
 			if (result.result?.status === "pending") {
 				streamDeck.logger.info("PhantomBot: the command was sent, but its outcome is not known yet.");
 			}
@@ -85,7 +99,7 @@ export class RunCommandAction extends SingletonAction<RunCommandActionSettings> 
 			streamDeck.logger.error(
 				timedOut
 					? "PhantomBot did not reply in time. If the command reached it, it may still have run."
-					: `PhantomBot request failed: ${err}`,
+					: `PhantomBot request failed: ${describeRequestError(err)}`,
 			);
 			await ev.action.showAlert();
 		}
