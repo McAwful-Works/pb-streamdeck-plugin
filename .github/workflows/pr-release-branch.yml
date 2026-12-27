@@ -1,6 +1,7 @@
 name: PR to release branch
 
-# Runs Vitest (unit + HTTP integration) when a pull request targets the release branch(es).
+# Checks pull requests that target the release branch(es) or main: versions, types, formatting,
+# tests (unit + HTTP integration), and the packaged plugin.
 # To block merges until this passes: Settings → Branches → edit the rule for `release`
 # (and/or `release/**`) → Require status checks → enable "PR to release branch / test".
 on:
@@ -9,6 +10,7 @@ on:
     branches:
       - release
       - "release/**"
+      - main
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -27,14 +29,26 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Check that the version numbers match
+        run: npm run check:versions
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Check formatting
+        run: npm run format:check
 
       - name: Run unit tests
         run: npm test
 
       - name: Run integration tests
         run: npm run test:integration
+
+      - name: Build and pack plugin
+        run: npm run pack

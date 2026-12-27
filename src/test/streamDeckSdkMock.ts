@@ -5,9 +5,9 @@
  * @module
  */
 
-/** No-op class decorator used by the real SDK for `SingletonAction` subclasses. */
-export function action(_opts: { UUID: string }) {
-	return <T extends new (...args: never[]) => unknown>(ctor: T): T => ctor;
+/** Class decorator the real SDK uses for `SingletonAction` subclasses. Keeps the UUID so tests can read it. */
+export function action(opts: { UUID: string }) {
+	return <T extends new (...args: never[]) => unknown>(ctor: T): T => Object.assign(ctor, { UUID: opts.UUID });
 }
 
 /** Minimal base class so action modules can extend `SingletonAction` under test. */

@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { action, SingletonAction } from "./test/streamDeckSdkMock";
 
@@ -60,6 +60,19 @@ describe("plugin inspector (testConnection)", () => {
 		connectionSend.mockResolvedValue(undefined);
 	});
 
+	afterEach(() => {
+		const { warn, error } = streamDeckMock.logger;
+		const output = [warn.mock.calls, error.mock.calls, connectionSend.mock.calls];
+		expect(JSON.stringify(output)).not.toContain("s3cret-token");
+	});
+
+	it("registers the action and connects to Stream Deck", async () => {
+		vi.resetModules();
+		await import("./plugin");
+		expect(streamDeckMock.actions.registerAction).toHaveBeenCalledOnce();
+		expect(streamDeckMock.connect).toHaveBeenCalledOnce();
+	});
+
 	it("does nothing when event is not testConnection", async () => {
 		await getInspectorHandler()({
 			payload: { event: "somethingElse", settings: {} },
@@ -69,12 +82,12 @@ describe("plugin inspector (testConnection)", () => {
 		expect(testPhantomBotConnection).not.toHaveBeenCalled();
 	});
 
-	it("sends failure when URL or token is missing", async () => {
+	it.each([
+		{ baseUrl: "", webauth: "x" },
+		{ baseUrl: "https://bot/", webauth: " " },
+	])("sends failure when URL or token is missing (%o)", async (settings) => {
 		await getInspectorHandler()({
-			payload: {
-				event: "testConnection",
-				settings: { baseUrl: "", webauth: "x" },
-			},
+			payload: { event: "testConnection", settings },
 			action: { id: "ctx-2" },
 		});
 		expect(testPhantomBotConnection).not.toHaveBeenCalled();
@@ -89,18 +102,58 @@ describe("plugin inspector (testConnection)", () => {
 		});
 	});
 
-	it("sends success when the probe returns ok", async () => {
+	it("rejects an unusable URL without sending a request", async () => {
+		await getInspectorHandler()({
+			payload: {
+				event: "testConnection",
+				settings: { baseUrl: "localhost:25000", webauth: "s3cret-token" },
+			},
+			action: { id: "ctx-2" },
+		});
+		expect(testPhantomBotConnection).not.toHaveBeenCalled();
+		expect(connectionSend).toHaveBeenCalledWith(
+			expect.objectContaining({
+				payload: expect.objectContaining({
+					ok: false,
+					message: expect.stringContaining("http:// or https://") as string,
+				}) as object,
+			}),
+		);
+	});
+
+	it("asks for the bot username when the connection works without one", async () => {
 		testPhantomBotConnection.mockResolvedValue({ ok: true, status: 200, body: "PBok" });
 		await getInspectorHandler()({
 			payload: {
 				event: "testConnection",
-				settings: { baseUrl: "https://bot/", webauth: "secret" },
+				settings: { baseUrl: "https://bot/", webauth: "s3cret-token", phantomUser: " " },
+			},
+			action: { id: "ctx-3" },
+		});
+		expect(connectionSend).toHaveBeenCalledWith(
+			expect.objectContaining({
+				payload: {
+					event: "connectionResult",
+					ok: false,
+					message: "Connected, but enter the bot username too.",
+				},
+			}),
+		);
+	});
+
+	it("sends success, with the id of the test, when the probe returns ok", async () => {
+		testPhantomBotConnection.mockResolvedValue({ ok: true, status: 200, body: "PBok" });
+		await getInspectorHandler()({
+			payload: {
+				event: "testConnection",
+				id: 42,
+				settings: { baseUrl: "https://bot/", webauth: " s3cret-token ", phantomUser: "streamer" },
 			},
 			action: { id: "ctx-3" },
 		});
 		expect(testPhantomBotConnection).toHaveBeenCalledWith({
 			baseUrl: "https://bot/",
-			webauth: "secret",
+			webauth: "s3cret-token",
 			allowInsecureTls: false,
 		});
 		expect(connectionSend).toHaveBeenCalledWith({
@@ -108,6 +161,7 @@ describe("plugin inspector (testConnection)", () => {
 			context: "ctx-3",
 			payload: {
 				event: "connectionResult",
+				id: 42,
 				ok: true,
 				message: "Connected.",
 			},
@@ -117,6 +171,7 @@ describe("plugin inspector (testConnection)", () => {
 	it.each([
 		[401, "Token rejected (HTTP 401). Check the webauth token."],
 		[200, "Unexpected reply. Check that the URL points to PhantomBot."],
+		[301, "The URL redirects to another address. Enter that address instead."],
 		[503, "Failed (HTTP 503). Check URL and token."],
 	])("sends a failure message when the probe is not ok (HTTP %i)", async (status, message) => {
 		testPhantomBotConnection.mockResolvedValue({ ok: false, status, body: "" });
@@ -160,12 +215,13 @@ describe("plugin inspector (testConnection)", () => {
 		});
 	});
 
-	it("maps other errors to a generic failure message", async () => {
-		testPhantomBotConnection.mockRejectedValue(new Error("ECONNREFUSED"));
+	it("shows the cause of other errors", async () => {
+		const cause = Object.assign(new Error("self-signed certificate"), { code: "DEPTH_ZERO_SELF_SIGNED_CERT" });
+		testPhantomBotConnection.mockRejectedValue(new TypeError("fetch failed", { cause }));
 		await getInspectorHandler()({
 			payload: {
 				event: "testConnection",
-				settings: { baseUrl: "http://localhost:1", webauth: "x" },
+				settings: { baseUrl: "https://localhost:1", webauth: "s3cret-token" },
 			},
 			action: { id: "ctx-6" },
 		});
@@ -174,7 +230,7 @@ describe("plugin inspector (testConnection)", () => {
 				context: "ctx-6",
 				payload: expect.objectContaining({
 					ok: false,
-					message: expect.stringMatching(/^Can't reach bot\./) as string,
+					message: "Can't reach bot. HTTPS certificate not trusted (DEPTH_ZERO_SELF_SIGNED_CERT).",
 				}),
 			}),
 		);

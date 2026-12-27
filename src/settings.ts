@@ -15,7 +15,7 @@ export type PluginGlobalSettings = {
 	phantomUser?: string;
 	/**
 	 * When true, HTTPS requests skip TLS certificate verification (`rejectUnauthorized: false`).
-	 * Use for self-signed certs, local dev, or broken chains; does not affect `http://` URLs.
+	 * Use for self-signed certs, local dev, or broken chains. Only affects `http://` URLs when the bot redirects them to HTTPS.
 	 */
 	allowInsecureTls?: boolean;
 };

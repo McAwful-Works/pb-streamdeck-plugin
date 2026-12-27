@@ -3,7 +3,9 @@
  *
  * @module
  */
-import { Agent, type RequestInit, fetch as undiciFetch } from "undici";
+import { Agent, type RequestInit, type Response, fetch as undiciFetch } from "undici";
+
+import { type CommandResult, parseCommandResult } from "./commandResult";
 
 /**
  * Creates an Undici `Agent` with `rejectUnauthorized: false` when insecure HTTPS is requested.
@@ -22,12 +24,6 @@ function createInsecureTlsAgent(allowInsecureTls: boolean | undefined): Agent | 
 	});
 }
 
-/** Attaches `dispatcher` to a request init when an insecure-TLS agent is in play. */
-function withDispatcher(init: RequestInit, dispatcher: Agent | undefined): RequestInit {
-	if (!dispatcher) return init;
-	return { ...init, dispatcher };
-}
-
 /**
  * Closes an insecure-TLS agent, releasing its pooled sockets.
  *
@@ -37,6 +33,70 @@ function withDispatcher(init: RequestInit, dispatcher: Agent | undefined): Reque
 function closeAgent(dispatcher: Agent | undefined): void {
 	void dispatcher?.close().catch(() => {});
 }
+
+/**
+ * Target of a redirect that only upgrades `url` to HTTPS on the same hostname, as PhantomBot does
+ * for `http://` requests when it uses HTTPS.
+ *
+ * @returns The HTTPS URL, or `undefined` for any other response.
+ */
+function getHttpsUpgrade(url: string, res: Response): string | undefined {
+	if (![301, 302, 307, 308].includes(res.status)) return undefined;
+	const location = res.headers.get("location") ?? "";
+	if (!URL.canParse(location, url)) return undefined;
+
+	const from = new URL(url);
+	const to = new URL(location, url);
+	const isUpgrade = from.protocol === "http:" && to.protocol === "https:" && from.hostname === to.hostname;
+	return isUpgrade ? to.href : undefined;
+}
+
+/**
+ * Issues a request under its own abort budget, which includes the redirect to HTTPS if there is one.
+ *
+ * Only a redirect to HTTPS on the same hostname is followed. Following any other would hand the
+ * webauth token to whatever host it names, so those are returned as the answer.
+ *
+ * Each request gets a fresh {@link AbortController} so a slow one cannot consume the budget of
+ * the one after it.
+ *
+ * @param url Absolute URL to request.
+ * @param init Request init (method, headers, and optional insecure-TLS dispatcher).
+ * @param timeoutMs Time allowed for the whole response, including its body.
+ * @returns Whether the status is 2xx, the status code, and the response body text.
+ * @throws `AbortError` when the request exceeds `timeoutMs`, or the underlying network error
+ * when the request fails outright.
+ */
+async function requestWithTimeout(
+	url: string,
+	init: RequestInit,
+	timeoutMs: number,
+): Promise<{ ok: boolean; status: number; body: string }> {
+	const controller = new AbortController();
+	const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+	try {
+		const request: RequestInit = { ...init, redirect: "manual", signal: controller.signal };
+		let res = await undiciFetch(url, request);
+		const upgradedUrl = getHttpsUpgrade(url, res);
+		if (upgradedUrl) {
+			await res.body?.cancel();
+			res = await undiciFetch(upgradedUrl, request);
+		}
+		const body = await res.text();
+		return { ok: res.ok, status: res.status, body };
+	} finally {
+		clearTimeout(timeoutId);
+	}
+}
+
+/**
+ * Client-side timeout for a command.
+ *
+ * Must stay well above the 5 seconds PhantomBot waits for an outcome before it replies `pending`,
+ * or a slow command would be reported as a failure while it may still run.
+ */
+const COMMAND_TIMEOUT_MS = 10_000;
 
 /** Options for {@link sendPhantomCommand}. */
 export type SendPhantomCommandOptions = {
@@ -53,28 +113,39 @@ export type SendPhantomCommandOptions = {
  * Sends a chat command to PhantomBot via authenticated `PUT /dbquery`.
  * PhantomBot runs chat commands when the `message` header starts with `!`; callers should pass text accordingly.
  *
+ * The `result` header asks for the outcome of the command. Bots without that feature ignore it, so
+ * it is always sent, and the reply itself shows whether the bot supports it.
+ *
+ * Headers cannot hold characters outside Latin-1, such as emoji, so those commands go in a JSON body.
+ * Bots older than 3.17.1.0 do not read one and answer 400.
+ *
  * @param options Base URL, auth headers, command text, and optional TLS behavior.
  * @returns HTTP outcome: `ok` mirrors `fetch` response ok, plus status code and response body text.
+ * `ok` only means PhantomBot accepted the request: a refused command is also a 200. `result` holds
+ * the outcome of the command, and is missing when the bot did not report one.
+ * @throws `AbortError` when there is no reply within {@link COMMAND_TIMEOUT_MS} (the command may
+ * still have run), or the underlying network error.
+ * @see https://github.com/PhantomBot/PhantomBot/pull/3861
  * @see https://github.com/PhantomBot/PhantomBot/blob/master/source/tv/phantombot/httpserver/HTTPAuthenticatedHandler.java
  */
 export async function sendPhantomCommand(
 	options: SendPhantomCommandOptions,
-): Promise<{ ok: boolean; status: number; body: string }> {
+): Promise<{ ok: boolean; status: number; body: string; result?: CommandResult }> {
 	const base = options.baseUrl.replace(/\/$/, "");
 	const url = `${base}/dbquery`;
 
-	const headers: Record<string, string> = {
-		user: options.phantomUser,
-		message: options.message,
-		webauth: options.webauth,
-	};
+	const command = { user: options.phantomUser, message: options.message };
+	const auth = { webauth: options.webauth, result: "true" };
+	const fitsInHeaders = /^[\u0000-\u00ff]*$/.test(command.user + command.message);
+	const init: RequestInit = fitsInHeaders
+		? { method: "PUT", headers: { ...command, ...auth } }
+		: { method: "PUT", headers: auth, body: JSON.stringify(command) };
 
 	const dispatcher = createInsecureTlsAgent(options.allowInsecureTls);
 
 	try {
-		const res = await undiciFetch(url, withDispatcher({ method: "PUT", headers }, dispatcher));
-		const body = await res.text();
-		return { ok: res.ok, status: res.status, body };
+		const res = await requestWithTimeout(url, { ...init, dispatcher }, COMMAND_TIMEOUT_MS);
+		return { ...res, result: res.ok ? parseCommandResult(res.body) : undefined };
 	} finally {
 		closeAgent(dispatcher);
 	}
@@ -97,31 +168,6 @@ export type TestPhantomBotConnectionOptions = {
  * which otherwise reports "No response" while the plugin is still waiting.
  */
 const PROBE_TIMEOUT_MS = 6_000;
-
-/**
- * Issues a single probe request under its own abort budget.
- *
- * Each probe gets a fresh {@link AbortController} so a slow first probe cannot consume the
- * budget of the one after it.
- *
- * @param url Absolute URL to probe.
- * @param init Request init (method, headers, and optional insecure-TLS dispatcher).
- * @returns Status code and response body text.
- * @throws `AbortError` when the request exceeds {@link PROBE_TIMEOUT_MS}, or the underlying
- * network error when the request fails outright.
- */
-async function probeWithTimeout(url: string, init: RequestInit): Promise<{ status: number; body: string }> {
-	const controller = new AbortController();
-	const timeoutId = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
-
-	try {
-		const res = await undiciFetch(url, { ...init, signal: controller.signal });
-		const body = await res.text();
-		return { status: res.status, body };
-	} finally {
-		clearTimeout(timeoutId);
-	}
-}
 
 /** Body PhantomBot returns from `GET /authcheck` when the credentials are valid. */
 const AUTHCHECK_OK_BODY = "PBok";
@@ -147,9 +193,8 @@ function isTableExistsReply(body: string): boolean {
  * Connection probe for bots without `/authcheck` (PhantomBot older than 3.24.6.0).
  *
  * Before removing this, note that it also decides the result whenever step 1 of
- * {@link testPhantomBotConnection} gets an inconclusive answer from a **current** bot: an
- * `http://` URL that the bot redirects to HTTPS (301), or a proxy that blocks `/authcheck`.
- * Those cases need their own handling first.
+ * {@link testPhantomBotConnection} gets an inconclusive answer from a **current** bot, for
+ * example because a proxy blocks `/authcheck`. That case needs its own handling first.
  *
  * @deprecated Kept for PhantomBot older than 3.24.6.0. To be removed once those versions are no
  * longer supported; `GET /authcheck` replaces it.
@@ -160,7 +205,7 @@ async function probeLegacyDbQuery(
 	dispatcher: Agent | undefined,
 ): Promise<{ ok: boolean; status: number; body: string }> {
 	const url = `${base}/dbquery?table=modules&tableExists`;
-	const res = await probeWithTimeout(url, withDispatcher({ method: "GET", headers }, dispatcher));
+	const res = await requestWithTimeout(url, { method: "GET", headers, dispatcher }, PROBE_TIMEOUT_MS);
 	return { ok: res.status === 200 && isTableExistsReply(res.body), status: res.status, body: res.body };
 }
 
@@ -173,9 +218,8 @@ async function probeLegacyDbQuery(
  * Each step carries its own {@link PROBE_TIMEOUT_MS} budget, so a slow bot on step 1 still
  * leaves step 2 a full timeout to answer in.
  *
- * Step 1 does not follow redirects. Bots without `/authcheck` redirect it to `/dbquery` (303),
- * which would hide the fact that the endpoint is missing, and a followed redirect would also send
- * the `webauth` header to whatever host it points at.
+ * Bots without `/authcheck` redirect it to `/dbquery` (303). {@link requestWithTimeout} does not follow
+ * that, so step 1 can tell that the endpoint is missing.
  *
  * Any step-1 answer other than success or 401 is treated as "this bot may not have
  * `/authcheck`" and falls through to step 2, which then decides the result.
@@ -195,9 +239,10 @@ export async function testPhantomBotConnection(
 	const dispatcher = createInsecureTlsAgent(options.allowInsecureTls);
 
 	try {
-		const authRes = await probeWithTimeout(
+		const authRes = await requestWithTimeout(
 			authCheckUrl,
-			withDispatcher({ method: "GET", headers, redirect: "manual" }, dispatcher),
+			{ method: "GET", headers, dispatcher },
+			PROBE_TIMEOUT_MS,
 		);
 		if (authRes.status === 200 && authRes.body.trim() === AUTHCHECK_OK_BODY) {
 			return { ok: true, status: authRes.status, body: authRes.body };
