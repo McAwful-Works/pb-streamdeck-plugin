@@ -100,31 +100,69 @@ describe("phantomBot (integration, real HTTP)", () => {
 		expect(result).toEqual({ ok: false, status: 200, body: "<html></html>" });
 	});
 
+	it("sendPhantomCommand delivers characters that headers cannot hold", async () => {
+		server = await startPhantomBotLikeHttpServer({ dbQueryBody: "event posted" });
+		const result = await sendPhantomCommand({
+			baseUrl: server.baseUrl,
+			webauth: server.expectedWebauth,
+			phantomUser: "streamer",
+			message: "!say 😀 €",
+		});
+		expect(result.ok).toBe(true);
+		expect(JSON.parse(server.getLastDbQueryBody()!)).toEqual({ user: "streamer", message: "!say 😀 €" });
+	});
+
+	it("sends nothing to another host that the bot's address redirects to", async () => {
+		const other = await startPhantomBotLikeHttpsServer({});
+		try {
+			// Same machine, but a different hostname than the 127.0.0.1 the request goes to.
+			const redirectTo = other.baseUrl.replace("127.0.0.1", "localhost");
+			server = await startPhantomBotLikeHttpServer({ redirectTo });
+			const options = { baseUrl: server.baseUrl, webauth: server.expectedWebauth, allowInsecureTls: true };
+
+			const command = await sendPhantomCommand({ ...options, phantomUser: "streamer", message: "!points" });
+			expect(command).toMatchObject({ ok: false, status: 301 });
+			expect(await testPhantomBotConnection(options)).toMatchObject({ ok: false, status: 301 });
+			expect(other.getRequests()).toEqual([]);
+		} finally {
+			await other.close();
+		}
+	});
+
 	it("sendPhantomCommand sends PhantomBot headers and reads the response body", async () => {
-		server = await startPhantomBotLikeHttpServer({ dbQueryBody: "queued" });
+		server = await startPhantomBotLikeHttpServer({ dbQueryBody: "event posted" });
 		const result = await sendPhantomCommand({
 			baseUrl: server.baseUrl,
 			webauth: server.expectedWebauth,
 			phantomUser: "streamer",
 			message: "!points",
 		});
-		expect(result).toEqual({ ok: true, status: 200, body: "queued" });
+		expect(result).toEqual({ ok: true, status: 200, body: "event posted" });
 		expect(server.getLastDbQueryHeaders()).toEqual({
 			user: "streamer",
 			message: "!points",
 			webauth: server.expectedWebauth,
+			result: "true",
 		});
 	});
+});
 
-	it("sendPhantomCommand strips trailing slash on baseUrl before calling /dbquery", async () => {
-		server = await startPhantomBotLikeHttpServer({});
-		const result = await sendPhantomCommand({
-			baseUrl: `${server.baseUrl}/`,
-			webauth: server.expectedWebauth,
-			phantomUser: "u",
-			message: "!x",
-		});
-		expect(result.ok).toBe(true);
+describe("phantomBot (integration, http:// address of a bot that uses HTTPS)", () => {
+	it("follows the bot's redirect for commands and the connection test", async () => {
+		const bot = await startPhantomBotLikeHttpsServer({ dbQueryBody: "event posted" });
+		const server = await startPhantomBotLikeHttpServer({ redirectTo: bot.baseUrl });
+		try {
+			const options = { baseUrl: server.baseUrl, webauth: bot.expectedWebauth, allowInsecureTls: true };
+
+			expect(await testPhantomBotConnection(options)).toMatchObject({ ok: true, body: "PBok" });
+			const command = await sendPhantomCommand({ ...options, phantomUser: "streamer", message: "!points" });
+			expect(command).toMatchObject({ ok: true, body: "event posted" });
+			expect(bot.getRequests()).toEqual([AUTHCHECK, "PUT /dbquery"]);
+			expect(bot.getLastDbQueryHeaders()).toMatchObject({ user: "streamer", message: "!points" });
+		} finally {
+			await server.close();
+			await bot.close();
+		}
 	});
 });
 

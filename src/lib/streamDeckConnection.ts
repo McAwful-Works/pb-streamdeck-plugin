@@ -8,4 +8,4 @@
  *
  * @module
  */
-export { connection } from "../../node_modules/@elgato/streamdeck/dist/plugin/connection.js";
+export { connection } from "../../node_modules/@elgato/streamdeck/dist/connection.js";
